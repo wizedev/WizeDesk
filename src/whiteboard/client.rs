@@ -39,6 +39,14 @@ pub fn get_key_cursor(conn_id: i32) -> String {
     format!("{}-cursor", conn_id)
 }
 
+pub fn cursor_position(x: f32, y: f32) -> (f32, f32) {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if let Ok((origin_x, origin_y, _, _)) = super::server::get_displays_rect() {
+        return (x - origin_x as f32, y - origin_y as f32);
+    }
+    (x, y)
+}
+
 pub fn register_whiteboard(k: String) {
     std::thread::spawn(|| {
         allow_err!(start_whiteboard_());
@@ -90,7 +98,11 @@ pub fn update_whiteboard(k: String, e: CustomEvent) {
         CustomEvent::Cursor(cursor) => {
             conn.last_cursor_evt.c += 1;
             conn.last_cursor_evt.tm = Instant::now();
-            if cursor.btns == 0 {
+            if cursor.immediate {
+                conn.last_cursor_evt.c = 0;
+                conn.last_cursor_evt.evt = None;
+                tx_send_event(conn, k, e);
+            } else if cursor.btns == 0 {
                 // Send one movement event every 4.
                 if conn.last_cursor_evt.c > 3 {
                     conn.last_cursor_evt.c = 0;
@@ -110,6 +122,8 @@ pub fn update_whiteboard(k: String, e: CustomEvent) {
                     argb: cursor.argb,
                     btns: cursor.btns,
                     text: cursor.text.clone(),
+                    scale: cursor.scale,
+                    immediate: cursor.immediate,
                 });
                 tx_send_event(conn, k, click_evt);
             }

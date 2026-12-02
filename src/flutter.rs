@@ -873,6 +873,7 @@ impl InvokeUiSession for FlutterHandler {
         let mut features: HashMap<&str, bool> = Default::default();
         for ref f in pi.features.iter() {
             features.insert("privacy_mode", f.privacy_mode);
+            features.insert("remote_pointer", f.remote_pointer);
         }
         // compatible with 1.1.9
         if get_version_number(&pi.version) < get_version_number("1.2.0") {
@@ -1898,6 +1899,28 @@ pub fn session_send_pointer(session_id: SessionID, msg: String) {
             },
             _ => {}
         }
+    }
+}
+
+pub fn session_send_remote_pointer(
+    session_id: SessionID,
+    normalized_x: f32,
+    normalized_y: f32,
+    display: u32,
+    visible: bool,
+) {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        let mut misc = Misc::new();
+        misc.set_remote_pointer(RemotePointer {
+            normalized_x,
+            normalized_y,
+            display,
+            visible,
+            ..Default::default()
+        });
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        session.send(Data::Message(msg));
     }
 }
 

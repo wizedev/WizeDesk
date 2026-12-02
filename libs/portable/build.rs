@@ -3,7 +3,11 @@ fn main() {
     {
         use std::io::Write;
         let mut res = winres::WindowsResource::new();
-        res.set_icon("../../res/icon.ico")
+        println!("cargo:rerun-if-changed=../../flutter/windows/runner/resources/app_icon.ico");
+        println!("cargo:rerun-if-changed=../../res/manifest.xml");
+        println!("cargo:rerun-if-changed=data.bin");
+        println!("cargo:rerun-if-changed=app_metadata.toml");
+        res.set_icon("../../flutter/windows/runner/resources/app_icon.ico")
             .set_language(winapi::um::winnt::MAKELANGID(
                 winapi::um::winnt::LANG_ENGLISH,
                 winapi::um::winnt::SUBLANG_ENGLISH_US,

@@ -158,7 +158,7 @@ fn draw_cursors(
                                 let cursor = &info.cursor;
 
                                 let (x, y) = (cursor.x as f64, cursor.y as f64);
-                                let size = 1.0;
+                                let size = cursor.scale as f64;
 
                                 let mut pb = BezPath::new();
                                 pb.move_to((x, y));
@@ -171,7 +171,8 @@ fn draw_cursors(
 
                                 let rgba = super::argb_to_rgba(cursor.argb);
                                 let color = piet::Color::rgba8(rgba.0, rgba.1, rgba.2, rgba.3);
-                                context.fill(pb, &color);
+                                context.fill(pb.clone(), &color);
+                                context.stroke(pb, &piet::Color::BLACK, cursor.scale as f64);
 
                                 let pos =
                                     (x + CURSOR_TEXT_OFFSET * size, y + CURSOR_TEXT_OFFSET * size);

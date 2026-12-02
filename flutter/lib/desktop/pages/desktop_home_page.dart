@@ -54,6 +54,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   final RxBool _block = false.obs;
 
   final GlobalKey _childKey = GlobalKey();
+  bool get _useWizeDeskLayout => isWindows && !bind.isCustomClient();
 
   @override
   Widget build(BuildContext context) {
@@ -85,13 +86,18 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           alignment: Alignment.center,
           child: loadPowered(context),
         ),
-      Align(
-        alignment: Alignment.center,
-        child: loadLogo(),
-      ),
-      buildTip(context),
-      if (!isOutgoingOnly) buildIDBoard(context),
-      if (!isOutgoingOnly) buildPasswordBoard(context),
+      if (_useWizeDeskLayout) ...[
+        _buildWizeDeskHeader(context),
+        if (!isOutgoingOnly) _buildAccessCard(context),
+      ] else ...[
+        Align(
+          alignment: Alignment.center,
+          child: loadLogo(),
+        ),
+        buildTip(context),
+        if (!isOutgoingOnly) buildIDBoard(context),
+        if (!isOutgoingOnly) buildPasswordBoard(context),
+      ],
       FutureBuilder<Widget>(
         future: Future.value(
             Obx(() => buildHelpCards(stateGlobal.updateUrl.value))),
@@ -129,23 +135,18 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     return ChangeNotifierProvider.value(
       value: gFFI.serverModel,
       child: Container(
-        width: isIncomingOnly ? 280.0 : 200.0,
+        width: isIncomingOnly ? 280.0 : (_useWizeDeskLayout ? 232.0 : 200.0),
         color: Theme.of(context).colorScheme.background,
         child: Stack(
           children: [
-            Column(
-              children: [
-                SingleChildScrollView(
-                  controller: _leftPaneScrollController,
-                  child: Column(
-                    key: _childKey,
-                    children: children,
-                  ),
-                ),
-                Expanded(child: Container())
-              ],
+            SingleChildScrollView(
+              controller: _leftPaneScrollController,
+              child: Column(
+                key: _childKey,
+                children: children,
+              ),
             ),
-            if (isOutgoingOnly)
+            if (isOutgoingOnly && !_useWizeDeskLayout)
               Positioned(
                 bottom: 6,
                 left: 12,
@@ -174,6 +175,57 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               )
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildWizeDeskHeader(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 20, 12, 20),
+      child: Row(
+        children: [
+          Image.asset('assets/wizedesk.png', width: 40, height: 40),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text('WizeDesk',
+                style: Theme.of(context)
+                    .textTheme
+                    .titleLarge
+                    ?.copyWith(fontWeight: FontWeight.w700)),
+          ),
+          if (!bind.isDisableSettings())
+            IconButton(
+              tooltip: translate('Settings'),
+              visualDensity: VisualDensity.compact,
+              onPressed: DesktopTabPage.onAddSetting,
+              icon: const Icon(Icons.settings_outlined, size: 20),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAccessCard(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.only(top: 14, bottom: 4),
+      decoration: BoxDecoration(
+        color: theme.scaffoldBackgroundColor,
+        border: Border.all(color: theme.dividerColor),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 18, bottom: 8),
+            child: Text(translate('Your Desktop'),
+                style: theme.textTheme.titleSmall),
+          ),
+          buildIDBoard(context),
+          buildPasswordBoard(context),
+        ],
       ),
     );
   }
@@ -220,7 +272,21 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                                   ?.color
                                   ?.withOpacity(0.5)),
                         ).marginOnly(top: 5),
-                        buildPopupMenu(context)
+                        Row(children: [
+                          Tooltip(
+                            message: translate('Copy ID'),
+                            child: IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.copy_outlined, size: 19),
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                    ClipboardData(text: model.serverId.text));
+                                showToast(translate('Copied'));
+                              },
+                            ),
+                          ),
+                          if (!_useWizeDeskLayout) buildPopupMenu(context),
+                        ])
                       ],
                     ),
                   ),
@@ -357,6 +423,19 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                           ),
                           onHover: (value) => refreshHover.value = value,
                         ).marginOnly(right: 8, top: 4),
+                      if (showOneTime)
+                        Tooltip(
+                          message: translate('Copy Password'),
+                          child: IconButton(
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.copy_outlined, size: 20),
+                            onPressed: () async {
+                              await Clipboard.setData(
+                                  ClipboardData(text: model.serverPasswd.text));
+                              showToast(translate('Copied'));
+                            },
+                          ),
+                        ).marginOnly(right: 4),
                       if (!bind.isDisableSettings())
                         InkWell(
                           child: Tooltip(
@@ -457,6 +536,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     if (systemError.isNotEmpty) {
       return buildInstallCard("", systemError, "", () {});
     }
+    if (_useWizeDeskLayout) return const SizedBox.shrink();
 
     if (isWindows && !bind.isDisableInstallation()) {
       if (!bind.mainIsInstalled()) {
@@ -765,7 +845,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
     bool isChattyMethod(String methodName) {
       switch (methodName) {
-        case kWindowBumpMouse: return true;
+        case kWindowBumpMouse:
+          return true;
       }
 
       return false;
@@ -774,7 +855,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     rustDeskWinManager.setMethodHandler((call, fromWindowId) async {
       if (!isChattyMethod(call.method)) {
         debugPrint(
-          "[Main] call ${call.method} with args ${call.arguments} from window $fromWindowId");
+            "[Main] call ${call.method} with args ${call.arguments} from window $fromWindowId");
       }
       if (call.method == kWindowMainWindowOnTop) {
         windowOnTop(null);
@@ -802,9 +883,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           connToken: call.arguments['connToken'],
         );
       } else if (call.method == kWindowBumpMouse) {
-        return RdPlatformChannel.instance.bumpMouse(
-          dx: call.arguments['dx'],
-          dy: call.arguments['dy']);
+        return RdPlatformChannel.instance
+            .bumpMouse(dx: call.arguments['dx'], dy: call.arguments['dy']);
       } else if (call.method == kWindowEventMoveTabToNewWindow) {
         final args = call.arguments.split(',');
         int? windowId;

@@ -366,8 +366,10 @@ class InputModel {
               !model.isViewCamera) {
             _sideButtonDownModels[mb] = model;
             // Fire-and-forget to avoid blocking the platform channel handler.
-            unawaited(model._sendMouseUnchecked(type, mb).catchError((Object e) {
-              debugPrint('[InputModel] failed to send side button $type for $mb: $e');
+            unawaited(
+                model._sendMouseUnchecked(type, mb).catchError((Object e) {
+              debugPrint(
+                  '[InputModel] failed to send side button $type for $mb: $e');
             }));
           }
         } else {
@@ -377,8 +379,10 @@ class InputModel {
           // release always goes through even if permissions changed.
           final model = _sideButtonDownModels.remove(mb);
           if (model != null) {
-            unawaited(model._sendMouseUnchecked(type, mb).catchError((Object e) {
-              debugPrint('[InputModel] failed to send side button $type for $mb: $e');
+            unawaited(
+                model._sendMouseUnchecked(type, mb).catchError((Object e) {
+              debugPrint(
+                  '[InputModel] failed to send side button $type for $mb: $e');
             }));
           }
         }
@@ -450,6 +454,9 @@ class InputModel {
   int _lastButtons = 0;
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
+  int _lastRemotePointerSentUs = 0;
+  bool _remotePointerVisible = false;
+  bool _remotePointerPressed = false;
 
   // Wheel acceleration thresholds.
   static const int _wheelAccelFastThresholdUs = 40000; // 40ms
@@ -478,12 +485,18 @@ class InputModel {
   // It should not block physical keyboard events.
   bool keyboardInputAllowed = true;
 
-  bool get keyboardPerm => parent.target!.ffiModel.keyboard;
+  bool get keyboardPerm =>
+      parent.target!.ffiModel.keyboard &&
+      (!isWindows ||
+          parent.target!.connType != ConnType.defaultConn ||
+          interactionMode == RemoteInteractionMode.control);
   String get id => parent.target?.id ?? '';
   String? get peerPlatform => parent.target?.ffiModel.pi.platform;
   String get peerVersion => parent.target?.ffiModel.pi.version ?? '';
   bool get isViewOnly => parent.target!.ffiModel.viewOnly;
   bool get showMyCursor => parent.target!.ffiModel.showMyCursor;
+  RemoteInteractionMode get interactionMode =>
+      parent.target!.ffiModel.interactionMode;
   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
   bool get isViewCamera => parent.target!.connType == ConnType.viewCamera;
   int get trackpadSpeed => _trackpadSpeed;
@@ -1156,7 +1169,8 @@ class InputModel {
     _relativeMouse.onEnterOrLeaveImage(enter);
     _flingTimer?.cancel();
     if (!isInputSourceFlutter) {
-      bind.sessionEnterOrLeave(sessionId: sessionId, enter: enter);
+      bind.sessionEnterOrLeave(
+          sessionId: sessionId, enter: enter && (!isWindows || keyboardPerm));
     }
     if (!isWeb && enter) {
       bind.setCurSessionId(sessionId: sessionId);
@@ -1285,6 +1299,9 @@ class InputModel {
 
   void onPointHoverImage(PointerHoverEvent e) {
     _stopFling = true;
+    if (interactionMode == RemoteInteractionMode.pointer) {
+      return;
+    }
     if (isViewOnly && !showMyCursor) return;
     if (e.kind != ui.PointerDeviceKind.mouse) return;
 
@@ -1513,6 +1530,14 @@ class InputModel {
   void onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
     _stopFling = true;
+    if (interactionMode == RemoteInteractionMode.pointer) {
+      if (e.kind == ui.PointerDeviceKind.mouse &&
+          (e.buttons & kPrimaryMouseButton) == kPrimaryMouseButton) {
+        _remotePointerPressed = true;
+        _sendRemotePointer(e, force: true);
+      }
+      return;
+    }
     if (isDesktop) _queryOtherWindowCoords = true;
     _remoteWindowCoords = [];
     _windowRect = null;
@@ -1556,6 +1581,11 @@ class InputModel {
   }
 
   void onPointUpImage(PointerUpEvent e) {
+    if (interactionMode == RemoteInteractionMode.pointer) {
+      _remotePointerPressed = false;
+      hideRemotePointer();
+      return;
+    }
     if (isDesktop) _queryOtherWindowCoords = false;
     if (isViewOnly && !showMyCursor) return;
     if (isViewCamera) return;
@@ -1578,7 +1608,25 @@ class InputModel {
     }
   }
 
+  void onPointCancelImage(PointerCancelEvent e) {
+    if (interactionMode == RemoteInteractionMode.pointer) {
+      _remotePointerPressed = false;
+      hideRemotePointer();
+    }
+  }
+
   void onPointMoveImage(PointerMoveEvent e) {
+    if (interactionMode == RemoteInteractionMode.pointer) {
+      if (e.kind == ui.PointerDeviceKind.mouse &&
+          _remotePointerPressed &&
+          (e.buttons & kPrimaryMouseButton) == kPrimaryMouseButton) {
+        _sendRemotePointer(e);
+      } else if (_remotePointerPressed) {
+        _remotePointerPressed = false;
+        hideRemotePointer();
+      }
+      return;
+    }
     if (isViewOnly && !showMyCursor) return;
     if (isViewCamera) return;
     if (e.kind != ui.PointerDeviceKind.mouse) return;
@@ -1629,6 +1677,69 @@ class InputModel {
     );
   }
 
+  void _sendRemotePointer(PointerEvent event, {bool force = false}) {
+    final nowUs = DateTime.now().microsecondsSinceEpoch;
+    if (!force && nowUs - _lastRemotePointerSentUs < 16000) return;
+
+    final canvasPosition = _pointerPositionForRemoteCanvas(event);
+    final point = handlePointerDevicePos(
+      kPointerEventKindMouse,
+      canvasPosition.dx,
+      canvasPosition.dy,
+      false,
+      kMouseEventTypeDefault,
+      moveCanvas: false,
+    );
+    if (point == null) {
+      hideRemotePointer();
+      return;
+    }
+
+    final pi = parent.target!.ffiModel.pi;
+    var displayIndex = pi.currentDisplay;
+    if (displayIndex == kAllDisplayValue) {
+      displayIndex = pi.displays.indexWhere((display) =>
+          point.x >= display.x &&
+          point.y >= display.y &&
+          point.x < display.x + display.width &&
+          point.y < display.y + display.height);
+    }
+    if (displayIndex < 0 || displayIndex >= pi.displays.length) {
+      hideRemotePointer();
+      return;
+    }
+
+    final display = pi.displays[displayIndex];
+    if (display.width <= 0 || display.height <= 0) return;
+    final normalizedX =
+        ((point.x - display.x) / display.width).clamp(0.0, 1.0).toDouble();
+    final normalizedY =
+        ((point.y - display.y) / display.height).clamp(0.0, 1.0).toDouble();
+    _lastRemotePointerSentUs = nowUs;
+    _remotePointerVisible = true;
+    bind.sessionSendRemotePointer(
+      sessionId: sessionId,
+      normalizedX: normalizedX,
+      normalizedY: normalizedY,
+      display: displayIndex,
+      visible: true,
+    );
+  }
+
+  void hideRemotePointer() {
+    _remotePointerPressed = false;
+    if (!_remotePointerVisible) return;
+    _remotePointerVisible = false;
+    _lastRemotePointerSentUs = 0;
+    bind.sessionSendRemotePointer(
+      sessionId: sessionId,
+      normalizedX: 0,
+      normalizedY: 0,
+      display: 0,
+      visible: false,
+    );
+  }
+
   static Future<Rect?> fillRemoteCoordsAndGetCurFrame(
       List<RemoteWindowCoords> remoteWindowCoords) async {
     final coords =
@@ -1660,7 +1771,8 @@ class InputModel {
     if (e is PointerScrollEvent) {
       final rawDx = e.scrollDelta.dx;
       final rawDy = e.scrollDelta.dy;
-      final dominantDelta = rawDx.abs() > rawDy.abs() ? rawDx.abs() : rawDy.abs();
+      final dominantDelta =
+          rawDx.abs() > rawDy.abs() ? rawDx.abs() : rawDy.abs();
       final isSmooth = dominantDelta < 1;
       final nowUs = DateTime.now().microsecondsSinceEpoch;
       final dtUs = _lastWheelTsUs == 0 ? 0 : nowUs - _lastWheelTsUs;

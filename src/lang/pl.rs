@@ -758,5 +758,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Continue", "Kontynuuj"),
         ("Browser didn't open? Use the url below to sign in.", "Przeglądarka się nie otworzyła? Użyj poniższego adresu URL, aby się zalogować."),
         ("Lock canvas", "Zablokuj ekran"),
+        ("Control", ""),
+        ("Pointer", ""),
+        ("View Only", ""),
+        ("Copy ID", ""),
+        ("Copy Password", ""),
     ].iter().cloned().collect();
 }

@@ -303,6 +303,8 @@ pub struct Connection {
     // A digest, so no peer-controlled strings are retained.
     login_scope: Option<[u8; 32]>,
     peer_argb: u32,
+    last_remote_pointer_update: Option<Instant>,
+    remote_pointer_visible: bool,
     session_last_recv_time: Option<Arc<Mutex<Instant>>>,
     chat_unanswered: bool,
     file_transferred: bool,
@@ -505,6 +507,8 @@ impl Connection {
             lr: Default::default(),
             login_scope: None,
             peer_argb: 0u32,
+            last_remote_pointer_update: None,
+            remote_pointer_visible: false,
             session_last_recv_time: None,
             chat_unanswered: false,
             file_transferred: false,
@@ -1908,6 +1912,24 @@ impl Connection {
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal,
+            remote_pointer: {
+                #[cfg(target_os = "windows")]
+                {
+                    crate::platform::windows::is_win_10_or_greater()
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    crate::whiteboard::is_supported()
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    true
+                }
+                #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+                {
+                    false
+                }
+            },
             ..Default::default()
         })
         .into();
@@ -2245,6 +2267,68 @@ impl Connection {
                 show_cursor,
             }))
             .ok();
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn handle_remote_pointer(&mut self, pointer: RemotePointer) {
+        use crate::whiteboard;
+
+        let key = whiteboard::get_key_cursor(self.inner.id());
+        if !pointer.visible {
+            self.last_remote_pointer_update = None;
+            if self.remote_pointer_visible {
+                self.remote_pointer_visible = false;
+                whiteboard::unregister_whiteboard(key);
+            }
+            return;
+        }
+        if !pointer.normalized_x.is_finite()
+            || !pointer.normalized_y.is_finite()
+            || !(0.0..=1.0).contains(&pointer.normalized_x)
+            || !(0.0..=1.0).contains(&pointer.normalized_y)
+        {
+            log::warn!(
+                "Rejected invalid remote pointer coordinates from conn_id={}",
+                self.inner.id()
+            );
+            return;
+        }
+
+        let now = Instant::now();
+        if self
+            .last_remote_pointer_update
+            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(16))
+        {
+            return;
+        }
+        let Some(display) = display_service::get_display_info(pointer.display as usize) else {
+            log::warn!(
+                "Rejected remote pointer with invalid display={} from conn_id={}",
+                pointer.display,
+                self.inner.id()
+            );
+            return;
+        };
+        self.last_remote_pointer_update = Some(now);
+        let x = display.x as f32 + pointer.normalized_x * display.width as f32;
+        let y = display.y as f32 + pointer.normalized_y * display.height as f32;
+        let (x, y) = whiteboard::cursor_position(x, y);
+        if !self.remote_pointer_visible {
+            self.remote_pointer_visible = true;
+            whiteboard::register_whiteboard(key.clone());
+        }
+        whiteboard::update_whiteboard(
+            key,
+            whiteboard::CustomEvent::Cursor(whiteboard::Cursor {
+                x,
+                y,
+                argb: 0xff00_d9ff,
+                btns: 0,
+                text: self.lr.my_name.clone(),
+                scale: (display.height as f32 / 1080.0).clamp(0.75, 2.0),
+                immediate: true,
+            }),
+        );
     }
 
     #[inline]
@@ -2670,6 +2754,8 @@ impl Connection {
         }
         // After handling CloseReason messages, proceed to process other message types
         if let Some(message::Union::LoginRequest(lr)) = msg.union {
+            #[cfg(windows)]
+            let first_login = self.login_scope.is_none();
             if !self.check_login_scope(&lr).await {
                 return false;
             }
@@ -2737,6 +2823,11 @@ impl Connection {
                 _ => {
                     if !self.check_privacy_mode_on().await {
                         return false;
+                    }
+                    #[cfg(windows)]
+                    if first_login && self.keyboard {
+                        self.keyboard = false;
+                        self.send_permission(Permission::Keyboard, false).await;
                     }
                 }
             }
@@ -3600,6 +3691,12 @@ impl Connection {
                             self.inner.id,
                             Some(Instant::now().into()),
                         );
+                    }
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    Some(misc::Union::RemotePointer(pointer)) => {
+                        if self.is_authed_remote_conn() {
+                            self.handle_remote_pointer(pointer);
+                        }
                     }
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -5813,6 +5910,7 @@ impl Connection {
             Some(misc::Union::ChangeDisplayResolution(_)) => "misc.change_display_resolution",
             Some(misc::Union::MessageQuery(_)) => "misc.message_query",
             Some(misc::Union::FollowCurrentDisplay(_)) => "misc.follow_current_display",
+            Some(misc::Union::RemotePointer(_)) => "misc.remote_pointer",
             Some(misc::Union::SwitchSidesRequest(_)) => "misc.switch_sides_request",
             Some(_) => "misc.other",
             None => "misc.empty",
@@ -6520,6 +6618,21 @@ mod raii {
                 sender,
                 printer,
             });
+            if conn_type == AuthConnType::Remote {
+                let remote_count = AUTHED_CONNS
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|c| c.conn_type == AuthConnType::Remote)
+                    .count();
+                log::info!(
+                    "WIZEREMOTE_REMOTE_PEER_CONNECTED conn_id={} peer_id={:?} name={:?} remote_count={}",
+                    conn_id,
+                    lr.my_id,
+                    lr.my_name,
+                    remote_count
+                );
+            }
             Self::check_wake_lock();
             use std::sync::Once;
             static _ONCE: Once = Once::new();
@@ -6664,6 +6777,13 @@ mod raii {
                 .iter()
                 .filter(|c| c.conn_type == AuthConnType::Remote)
                 .count();
+            if self.1 == AuthConnType::Remote {
+                log::info!(
+                    "WIZEREMOTE_REMOTE_PEER_DISCONNECTED conn_id={} remote_count={}",
+                    self.0,
+                    remote_count
+                );
+            }
             if remote_count == 0 {
                 #[cfg(any(target_os = "windows", target_os = "linux"))]
                 {

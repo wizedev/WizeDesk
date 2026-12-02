@@ -1,0 +1,47 @@
+diff --git a/protos/message.proto b/protos/message.proto
+index 8b21368..3ebd62d 100644
+--- a/protos/message.proto
++++ b/protos/message.proto
+@@ -104,6 +104,7 @@ message ChatMessage { string text = 1; }
+ message Features {
+   bool privacy_mode = 1;
+   bool terminal = 2;
++  bool remote_pointer = 3;
+ }
+ 
+ message CodecAbility {
+@@ -822,6 +823,13 @@ message MessageQuery {
+   int32 switch_display = 1;
+ }
+ 
++message RemotePointer {
++  float normalized_x = 1;
++  float normalized_y = 2;
++  uint32 display = 3;
++  bool visible = 4;
++}
++
+ message Misc {
+   oneof union {
+     ChatMessage chat_message = 4;
+@@ -859,6 +867,7 @@ message Misc {
+     DisplayResolution change_display_resolution = 36;
+     MessageQuery message_query = 37;
+     int32 follow_current_display = 38;
++    RemotePointer remote_pointer = 39;
+   }
+ }
+ 
+diff --git a/src/config.rs b/src/config.rs
+index e968ec4..4080380 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -2362,7 +2362,7 @@ impl UserDefaultConfig {
+             #[cfg(any(target_os = "android", target_os = "ios"))]
+             keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),
+             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+-            keys::OPTION_VIEW_STYLE => self.get_string(key, "original", vec!["adaptive"]),
++            keys::OPTION_VIEW_STYLE => self.get_string(key, "adaptive", vec!["original"]),
+             keys::OPTION_SCROLL_STYLE => {
+                 self.get_string(key, "scrollauto", vec!["scrolledge", "scrollbar"])
+             }

@@ -106,6 +106,8 @@ class CachedPeerData {
   }
 }
 
+enum RemoteInteractionMode { control, pointer, viewOnly }
+
 class FfiModel with ChangeNotifier {
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
@@ -126,6 +128,9 @@ class FfiModel with ChangeNotifier {
   DateTime? _offlineReconnectStartTime;
   bool _viewOnly = false;
   bool _showMyCursor = false;
+  bool _localInputBlocked = false;
+  bool _waitingForInitialControl = false;
+  RemoteInteractionMode _interactionMode = RemoteInteractionMode.control;
   WeakReference<FFI> parent;
   late final SessionID sessionId;
 
@@ -167,6 +172,9 @@ class FfiModel with ChangeNotifier {
 
   bool get viewOnly => _viewOnly;
   bool get showMyCursor => _showMyCursor;
+  RemoteInteractionMode get interactionMode => _interactionMode;
+  bool get _startsWithoutControl =>
+      isWindows && parent.target?.connType == ConnType.defaultConn;
 
   set inputBlocked(v) {
     _inputBlocked = v;
@@ -222,7 +230,7 @@ class FfiModel with ChangeNotifier {
 
     evt.forEach((k, v) {
       if (k == 'name' || k.isEmpty) return;
-      _permissions[k] = v == 'true';
+      _permissions[k] = v == true || v == 'true';
     });
     // Only inited at remote page
     if (parent.target?.connType == ConnType.defaultConn) {
@@ -237,6 +245,23 @@ class FfiModel with ChangeNotifier {
       if (inputModel != null && inputModel.relativeMouseMode.value) {
         inputModel.setRelativeMouseMode(false);
         showToast(translate('rel-mouse-permission-lost-tip'));
+      }
+      inputModel?.hideRemotePointer();
+      setViewOnly(id, true);
+      setInteractionMode(_pi.features.remotePointer
+          ? RemoteInteractionMode.pointer
+          : RemoteInteractionMode.viewOnly);
+    } else if (!hadKeyboardPerm &&
+        hasKeyboardPerm &&
+        parent.target?.connType == ConnType.defaultConn) {
+      _waitingForInitialControl = false;
+      if (_localInputBlocked) {
+        setViewOnly(id, true);
+        setInteractionMode(_pi.features.remotePointer
+            ? RemoteInteractionMode.pointer
+            : RemoteInteractionMode.viewOnly);
+      } else {
+        _enableRemoteControl(id);
       }
     }
 
@@ -253,6 +278,7 @@ class FfiModel with ChangeNotifier {
     _secure = null;
     _direct = null;
     _inputBlocked = false;
+    _localInputBlocked = false;
     _timer?.cancel();
     _timer = null;
     resetRestartReconnectState();
@@ -306,6 +332,11 @@ class FfiModel with ChangeNotifier {
   clearPermissions() {
     _inputBlocked = false;
     _permissions.clear();
+    _waitingForInitialControl = _startsWithoutControl;
+    _viewOnly = _waitingForInitialControl;
+    _interactionMode = _viewOnly
+        ? RemoteInteractionMode.viewOnly
+        : RemoteInteractionMode.control;
   }
 
   handleCachedPeerData(CachedPeerData data, String peerId) async {
@@ -733,7 +764,10 @@ class FfiModel with ChangeNotifier {
     final k = evt['k'];
     final v = evt['v'];
     if (k == kOptionToggleViewOnly) {
-      setViewOnly(peer, v as bool);
+      if (!_startsWithoutControl ||
+          (!_waitingForInitialControl && !_localInputBlocked && keyboard)) {
+        setViewOnly(peer, v as bool);
+      }
     } else if (k == 'keyboard_mode') {
       parent.target?.inputModel.updateKeyboardMode();
     } else if (k == 'input_source') {
@@ -1430,16 +1464,23 @@ class FfiModel with ChangeNotifier {
       }
       Map<String, dynamic> features = json.decode(evt['features']);
       _pi.features.privacyMode = features['privacy_mode'] == true;
+      _pi.features.remotePointer = features['remote_pointer'] == true;
       if (!isCache) {
         handleResolutions(peerId, evt["resolutions"]);
       }
       parent.target?.elevationModel.onPeerInfo(_pi);
     }
     if (connType == ConnType.defaultConn) {
-      setViewOnly(
-          peerId,
-          bind.sessionGetToggleOptionSync(
-              sessionId: sessionId, arg: kOptionToggleViewOnly));
+      final savedViewOnly = bind.sessionGetToggleOptionSync(
+          sessionId: sessionId, arg: kOptionToggleViewOnly);
+      final inputDisabled =
+          !keyboard || _waitingForInitialControl || _localInputBlocked;
+      setViewOnly(peerId, inputDisabled || savedViewOnly);
+      if (inputDisabled) {
+        setInteractionMode(_pi.features.remotePointer
+            ? RemoteInteractionMode.pointer
+            : RemoteInteractionMode.viewOnly);
+      }
       setShowMyCursor(bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: kOptionToggleShowMyCursor));
     }
@@ -1786,7 +1827,7 @@ class FfiModel with ChangeNotifier {
   }
 
   void setViewOnly(String id, bool value) {
-    if (versionCmp(_pi.version, '1.2.0') < 0) return;
+    if (!_startsWithoutControl && versionCmp(_pi.version, '1.2.0') < 0) return;
     // tmp fix for https://github.com/rustdesk/rustdesk/pull/3706#issuecomment-1481242389
     // because below rx not used in mobile version, so not initialized, below code will cause crash
     // current our flutter code quality is fucking shit now. !!!!!!!!!!!!!!!!
@@ -1800,10 +1841,59 @@ class FfiModel with ChangeNotifier {
     } catch (e) {
       //
     }
+    var changed = false;
     if (_viewOnly != value) {
       _viewOnly = value;
+      changed = true;
+    }
+    final mode = value
+        ? (_interactionMode == RemoteInteractionMode.control
+            ? RemoteInteractionMode.viewOnly
+            : _interactionMode)
+        : RemoteInteractionMode.control;
+    if (_interactionMode != mode) {
+      _interactionMode = mode;
+      changed = true;
+    }
+    if (changed) {
       notifyListeners();
     }
+  }
+
+  void setInteractionMode(RemoteInteractionMode value) {
+    if (_interactionMode != value) {
+      _interactionMode = value;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _enableRemoteControl(String id) async {
+    if (bind.sessionGetToggleOptionSync(
+        sessionId: sessionId, arg: kOptionToggleViewOnly)) {
+      await bind.sessionToggleOption(
+          sessionId: sessionId, value: kOptionToggleViewOnly);
+    }
+    if (!keyboard || _localInputBlocked || _waitingForInitialControl) return;
+    parent.target?.inputModel.hideRemotePointer();
+    setViewOnly(id, false);
+    setInteractionMode(RemoteInteractionMode.control);
+  }
+
+  void toggleLocalInputBlock(String id) {
+    if (!keyboard || !_pi.isSet.value) return;
+    _waitingForInitialControl = false;
+    _localInputBlocked = _interactionMode == RemoteInteractionMode.control;
+    if (_localInputBlocked) {
+      parent.target?.inputModel.setRelativeMouseMode(false);
+      parent.target?.inputModel.hideRemotePointer();
+      setViewOnly(id, true);
+      setInteractionMode(_pi.features.remotePointer
+          ? RemoteInteractionMode.pointer
+          : RemoteInteractionMode.viewOnly);
+    } else {
+      unawaited(_enableRemoteControl(id));
+    }
+    notifyListeners();
   }
 
   void setShowMyCursor(bool value) {
@@ -4141,6 +4231,7 @@ class Resolution {
 
 class Features {
   bool privacyMode = false;
+  bool remotePointer = false;
 }
 
 const kInvalidDisplayIndex = -1;

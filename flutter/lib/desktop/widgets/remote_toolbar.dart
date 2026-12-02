@@ -843,6 +843,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     ));
     // Do not show keyboard for camera connection type.
     if (widget.ffi.connType == ConnType.defaultConn) {
+      toolbarItems.add(_LocalInputBlockButton(ffi: widget.ffi, id: widget.id));
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
     }
     toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
@@ -1314,7 +1315,8 @@ class _ControlMenu extends StatelessWidget {
         color: _ToolbarTheme.blueColor,
         hoverColor: _ToolbarTheme.hoverBlueColor,
         ffi: ffi,
-        menuChildrenGetter: (_) => toolbarControls(context, id, ffi).map((e) {
+        menuChildrenGetter: (_) =>
+            toolbarControls(context, id, ffi, includeRestart: false).map((e) {
               if (e.divider) {
                 return Divider();
               } else {
@@ -2529,8 +2531,13 @@ class _KeyboardMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    var ffiModel = Provider.of<FfiModel>(context);
-    if (!ffiModel.keyboard) return Offstage();
+    final ffiModel = Provider.of<FfiModel>(context);
+    final canRestart = ffi.connType == ConnType.defaultConn &&
+        ffiModel.permissions['restart'] != false &&
+        (pi.platform == kPeerPlatformLinux ||
+            pi.platform == kPeerPlatformWindows ||
+            pi.platform == kPeerPlatformMacOS);
+    if (!ffiModel.keyboard && !canRestart) return Offstage();
     toolbarToggles() {
       final toggles = toolbarKeyboardToggles(ffi)
           .map((e) => CkbMenuButton(
@@ -2551,20 +2558,30 @@ class _KeyboardMenu extends StatelessWidget {
         ffi: ffi,
         color: _ToolbarTheme.blueColor,
         hoverColor: _ToolbarTheme.hoverBlueColor,
-        menuChildrenGetter: (_) => [
+        menuChildrenGetter: (_) {
+          final children = <Widget>[];
+          if (ffiModel.keyboard) {
+            children.addAll([
               keyboardMode(),
               localKeyboardType(),
               inputSource(),
-              Divider(),
-              viewMode(),
-              if ([kPeerPlatformWindows, kPeerPlatformMacOS, kPeerPlatformLinux]
-                  .contains(pi.platform))
-                showMyCursor(),
               Divider(),
               ...toolbarToggles(),
               ...mouseSpeed(),
               ...mobileActions(),
             ]);
+          }
+          if (canRestart) {
+            if (children.isNotEmpty) children.add(Divider());
+            children.add(MenuButton(
+              child: Text(translate('Restart remote device')),
+              onPressed: () => showRestartRemoteDevice(
+                  pi, id, ffi.sessionId, ffi.dialogManager),
+              ffi: ffi,
+            ));
+          }
+          return children;
+        });
   }
 
   mouseSpeed() {
@@ -2705,56 +2722,6 @@ class _KeyboardMenu extends StatelessWidget {
     return Column(children: children);
   }
 
-  viewMode() {
-    final ffiModel = ffi.ffiModel;
-    final enabled = versionCmp(pi.version, '1.2.0') >= 0 && ffiModel.keyboard;
-    return CkbMenuButton(
-        value: ffiModel.viewOnly,
-        onChanged: enabled
-            ? (value) async {
-                if (value == null) return;
-                await bind.sessionToggleOption(
-                    sessionId: ffi.sessionId, value: kOptionToggleViewOnly);
-                final viewOnly = await bind.sessionGetToggleOption(
-                    sessionId: ffi.sessionId, arg: kOptionToggleViewOnly);
-                ffiModel.setViewOnly(id, viewOnly ?? value);
-                final showMyCursor = await bind.sessionGetToggleOption(
-                    sessionId: ffi.sessionId, arg: kOptionToggleShowMyCursor);
-                ffiModel.setShowMyCursor(showMyCursor ?? value);
-              }
-            : null,
-        ffi: ffi,
-        child: Text(translate('View Mode')));
-  }
-
-  showMyCursor() {
-    final ffiModel = ffi.ffiModel;
-    return CkbMenuButton(
-            value: ffiModel.showMyCursor,
-            onChanged: (value) async {
-              if (value == null) return;
-              await bind.sessionToggleOption(
-                  sessionId: ffi.sessionId, value: kOptionToggleShowMyCursor);
-              final showMyCursor = await bind.sessionGetToggleOption(
-                      sessionId: ffi.sessionId,
-                      arg: kOptionToggleShowMyCursor) ??
-                  value;
-              ffiModel.setShowMyCursor(showMyCursor);
-
-              // Also set view only if showMyCursor is enabled and viewOnly is not enabled.
-              if (showMyCursor && !ffiModel.viewOnly) {
-                await bind.sessionToggleOption(
-                    sessionId: ffi.sessionId, value: kOptionToggleViewOnly);
-                final viewOnly = await bind.sessionGetToggleOption(
-                    sessionId: ffi.sessionId, arg: kOptionToggleViewOnly);
-                ffiModel.setViewOnly(id, viewOnly ?? value);
-              }
-            },
-            ffi: ffi,
-            child: Text(translate('Show my cursor')))
-        .paddingOnly(left: 26.0);
-  }
-
   mobileActions() {
     if (pi.platform != kPeerPlatformAndroid) return [];
     final enabled = versionCmp(pi.version, '1.2.7') >= 0;
@@ -2786,6 +2753,59 @@ class _KeyboardMenu extends StatelessWidget {
           onPressed: () => ffi.inputModel.onMobilePower(),
           ffi: ffi),
     ];
+  }
+}
+
+class _LocalInputBlockButton extends StatelessWidget {
+  final FFI ffi;
+  final String id;
+
+  const _LocalInputBlockButton({required this.ffi, required this.id});
+
+  @override
+  Widget build(BuildContext context) {
+    final ffiModel = ffi.ffiModel;
+    return AnimatedBuilder(
+      animation: ffiModel,
+      builder: (context, _) {
+        final blocked =
+            ffiModel.interactionMode != RemoteInteractionMode.control;
+        final canToggle = ffiModel.keyboard && ffiModel.pi.isSet.value;
+        return SizedBox(
+          width: _ToolbarTheme.buttonSize,
+          height: _ToolbarTheme.buttonSize,
+          child: Tooltip(
+            message: translate(
+                blocked ? 'Allow remote input' : 'Block remote input'),
+            child: Material(
+              type: MaterialType.transparency,
+              child: Ink(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(_ToolbarTheme.iconRadius),
+                  color: blocked
+                      ? _ToolbarTheme.redColor
+                      : _ToolbarTheme.blueColor,
+                ),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(_ToolbarTheme.iconRadius),
+                  onTap: canToggle
+                      ? () => ffiModel.toggleLocalInputBlock(id)
+                      : null,
+                  child: Icon(
+                    blocked ? Icons.pan_tool_alt : Icons.mouse,
+                    color: canToggle ? Colors.white : Colors.white54,
+                    size: _ToolbarTheme.buttonSize * 0.62,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ).marginSymmetric(
+          horizontal: _ToolbarTheme.buttonHMargin,
+          vertical: _ToolbarTheme.buttonVMargin,
+        );
+      },
+    );
   }
 }
 

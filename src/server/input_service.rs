@@ -1302,6 +1302,8 @@ pub fn handle_mouse_show_cursor_(evt: &MouseEvent, conn: i32, username: String, 
                     argb,
                     btns: 0,
                     text: username,
+                    scale: 1.0,
+                    immediate: false,
                 }),
             );
         }
@@ -1326,6 +1328,8 @@ pub fn handle_mouse_show_cursor_(evt: &MouseEvent, conn: i32, username: String, 
                         argb,
                         btns: buttons,
                         text: username,
+                        scale: 1.0,
+                        immediate: false,
                     }),
                 );
             }

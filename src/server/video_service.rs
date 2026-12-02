@@ -118,16 +118,20 @@ pub fn notify_video_frame_fetched_by_conn_id(conn_id: i32, frame_tm: Option<Inst
 
 struct VideoFrameController {
     display_idx: usize,
+    service_name: String,
     cur: Instant,
     send_conn_ids: HashSet<i32>,
+    logged_conn_ids: HashSet<i32>,
 }
 
 impl VideoFrameController {
-    fn new(display_idx: usize) -> Self {
+    fn new(display_idx: usize, service_name: String) -> Self {
         Self {
             display_idx,
+            service_name,
             cur: Instant::now(),
             send_conn_ids: HashSet::new(),
+            logged_conn_ids: HashSet::new(),
         }
     }
 
@@ -137,6 +141,18 @@ impl VideoFrameController {
 
     fn set_send(&mut self, tm: Instant, conn_ids: HashSet<i32>) {
         if !conn_ids.is_empty() {
+            if self.logged_conn_ids != conn_ids {
+                let mut sorted_conn_ids = conn_ids.iter().copied().collect::<Vec<_>>();
+                sorted_conn_ids.sort_unstable();
+                log::info!(
+                    "WIZEREMOTE_VIDEO_FANOUT service={} display={} subscriber_count={} conn_ids={:?}",
+                    self.service_name,
+                    self.display_idx,
+                    sorted_conn_ids.len(),
+                    sorted_conn_ids
+                );
+                self.logged_conn_ids = conn_ids.clone();
+            }
             self.cur = tm;
             self.send_conn_ids = conn_ids;
             DISPLAY_CONN_IDS
@@ -633,7 +649,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         sp.set_option_bool(OPTION_REFRESH, false);
     }
 
-    let mut frame_controller = VideoFrameController::new(display_idx);
+    let mut frame_controller = VideoFrameController::new(display_idx, sp.name());
 
     let start = time::Instant::now();
     let mut last_check_displays = time::Instant::now();

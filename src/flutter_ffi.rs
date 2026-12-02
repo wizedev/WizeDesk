@@ -951,6 +951,10 @@ pub fn main_get_http_status(url: String) -> Option<String> {
 }
 
 pub fn main_get_option(key: String) -> String {
+    if key == "audio-output-devices" {
+        return serde_json::to_string(&crate::client::get_audio_output_devices())
+            .unwrap_or_else(|_| "[]".to_owned());
+    }
     get_option(key)
 }
 
@@ -1877,6 +1881,22 @@ pub fn main_load_group() -> String {
 
 pub fn session_send_pointer(session_id: SessionID, msg: String) {
     super::flutter::session_send_pointer(session_id, msg);
+}
+
+pub fn session_send_remote_pointer(
+    session_id: SessionID,
+    normalized_x: f32,
+    normalized_y: f32,
+    display: u32,
+    visible: bool,
+) {
+    super::flutter::session_send_remote_pointer(
+        session_id,
+        normalized_x,
+        normalized_y,
+        display,
+        visible,
+    );
 }
 
 /// Send mouse event from Flutter to the remote peer.
@@ -2853,8 +2873,7 @@ pub fn main_set_common(_key: String, _value: String) {
 
 pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
-        if key == "continue-insecure-connection"
-        {
+        if key == "continue-insecure-connection" {
             s.continue_insecure_connection(value == "Y");
             return;
         }

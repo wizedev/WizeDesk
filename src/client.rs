@@ -14,6 +14,8 @@ use magnum_opus::{Channels::*, Decoder as AudioDecoder};
 #[cfg(not(target_os = "linux"))]
 use ringbuf::{ring_buffer::RbBase, Rb};
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "linux"))]
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::{
     collections::HashMap,
     ffi::c_void,
@@ -150,6 +152,27 @@ struct ClipboardState {
 #[cfg(not(target_os = "linux"))]
 lazy_static::lazy_static! {
     static ref AUDIO_HOST: Host = cpal::default_host();
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn get_audio_output_devices() -> Vec<String> {
+    match AUDIO_HOST.output_devices() {
+        Ok(devices) => {
+            let mut names: Vec<_> = devices.filter_map(|device| device.name().ok()).collect();
+            names.sort_unstable();
+            names.dedup();
+            names
+        }
+        Err(err) => {
+            log::warn!("Failed to enumerate audio output devices: {err}");
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn get_audio_output_devices() -> Vec<String> {
+    Vec::new()
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1186,6 +1209,12 @@ pub struct AudioHandler {
     device_channel: u16,
     #[cfg(not(target_os = "linux"))]
     ready: Arc<std::sync::Mutex<bool>>,
+    #[cfg(not(target_os = "linux"))]
+    audio_format: Option<AudioFormat>,
+    #[cfg(not(target_os = "linux"))]
+    audio_output_device: String,
+    #[cfg(not(target_os = "linux"))]
+    audio_volume: Arc<AtomicU16>,
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1217,6 +1246,14 @@ impl AudioBuffer {
             *self.0.lock().unwrap() = ringbuf::HeapRb::<f32>::new(capacity);
             self.1 = sample_rate * channels;
             log::info!("Audio buffer resized from {old_capacity} to {capacity}");
+        }
+    }
+
+    fn clear(&self) {
+        let mut lock = self.0.lock().unwrap();
+        let having = lock.occupied_len();
+        if having > 0 {
+            lock.skip(having);
         }
     }
 
@@ -1311,6 +1348,52 @@ impl AudioBuffer {
 }
 
 impl AudioHandler {
+    #[cfg(not(target_os = "linux"))]
+    fn configured_output_device(&self) -> ResultType<Device> {
+        let configured = &self.audio_output_device;
+        if !configured.is_empty() {
+            match AUDIO_HOST.output_devices() {
+                Ok(mut devices) => {
+                    if let Some(device) = devices
+                        .find(|device| device.name().ok().as_deref() == Some(configured.as_str()))
+                    {
+                        return Ok(device);
+                    }
+                    log::warn!(
+                        "Configured audio output device is unavailable, using the system default: {configured}"
+                    );
+                }
+                Err(err) => log::warn!("Failed to enumerate audio output devices: {err}"),
+            }
+        }
+        AUDIO_HOST
+            .default_output_device()
+            .with_context(|| "Failed to get default output device")
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn refresh_audio_output(&mut self) {
+        let volume = LocalConfig::get_option("audio-output-volume")
+            .parse::<u16>()
+            .unwrap_or(100)
+            .min(200);
+        self.audio_volume.store(volume, Ordering::Relaxed);
+
+        let output_device = LocalConfig::get_option("audio-output-device");
+        if output_device == self.audio_output_device {
+            return;
+        }
+        self.audio_output_device = output_device;
+        self.audio_stream = None;
+        *self.ready.lock().unwrap() = false;
+        self.audio_buffer.clear();
+        if let Some(format) = self.audio_format.clone() {
+            if let Err(err) = self.start_audio(format) {
+                log::error!("Failed to switch audio output device: {err}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     fn start_audio(&mut self, format0: AudioFormat) -> ResultType<()> {
         use psimple::Simple;
@@ -1343,11 +1426,9 @@ impl AudioHandler {
     /// Start the audio playback.
     #[cfg(not(target_os = "linux"))]
     fn start_audio(&mut self, format0: AudioFormat) -> ResultType<()> {
-        let device = AUDIO_HOST
-            .default_output_device()
-            .with_context(|| "Failed to get default output device")?;
+        let device = self.configured_output_device()?;
         log::info!(
-            "Using default output device: \"{}\"",
+            "Using audio output device: \"{}\"",
             device.name().unwrap_or("".to_owned())
         );
         let config = device.default_output_config().map_err(|e| anyhow!(e))?;
@@ -1402,6 +1483,12 @@ impl AudioHandler {
                 let buffer = vec![0.; f.sample_rate as usize * f.channels as usize];
                 self.audio_decoder = Some((d, buffer));
                 self.channels = f.channels as _;
+                #[cfg(not(target_os = "linux"))]
+                {
+                    self.audio_format = Some(f.clone());
+                    self.audio_output_device = LocalConfig::get_option("audio-output-device");
+                    self.refresh_audio_output();
+                }
                 allow_err!(self.start_audio(f));
             }
             Err(err) => {
@@ -1413,6 +1500,8 @@ impl AudioHandler {
     /// Handle audio frame and play it.
     #[inline]
     pub fn handle_frame(&mut self, frame: AudioFrame) {
+        #[cfg(not(target_os = "linux"))]
+        self.refresh_audio_output();
         #[cfg(not(target_os = "linux"))]
         if self.audio_stream.is_none() || !self.ready.lock().unwrap().clone() {
             return;
@@ -1476,6 +1565,7 @@ impl AudioHandler {
             .resize(config.sample_rate.0 as _, config.channels as _);
         let audio_buffer = self.audio_buffer.0.clone();
         let ready = self.ready.clone();
+        let audio_volume = self.audio_volume.clone();
         let timeout = None;
         let stream = device.build_output_stream(
             config,
@@ -1520,9 +1610,10 @@ impl AudioHandler {
                 drop(lock);
 
                 let mut input = elems.into_iter();
+                let gain = f32::from(audio_volume.load(Ordering::Relaxed)) / 100.0;
                 for sample in data.iter_mut() {
                     *sample = match input.next() {
-                        Some(x) => T::from_sample(x),
+                        Some(x) => T::from_sample((x * gain).clamp(-1.0, 1.0)),
                         _ => T::from_sample(0.),
                     };
                 }

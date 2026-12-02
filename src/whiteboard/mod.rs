@@ -38,4 +38,12 @@ pub struct Cursor {
     pub argb: u32,
     pub btns: i32,
     pub text: String,
+    #[serde(default = "default_cursor_scale")]
+    pub scale: f32,
+    #[serde(default)]
+    pub immediate: bool,
+}
+
+fn default_cursor_scale() -> f32 {
+    1.0
 }

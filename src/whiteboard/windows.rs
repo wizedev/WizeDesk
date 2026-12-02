@@ -10,7 +10,7 @@ use tao::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
-    platform::windows::WindowBuilderExtWindows,
+    platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
     window::WindowBuilder,
 };
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, PixmapMut, Stroke, Transform};
@@ -30,6 +30,8 @@ pub(super) fn create_event_loop() -> ResultType<()> {
         .with_transparent(true)
         .with_always_on_top(true)
         .with_skip_taskbar(true)
+        .with_focused(false)
+        .with_visible(false)
         .with_decorations(false);
 
     let mut final_size = None;
@@ -50,6 +52,7 @@ pub(super) fn create_event_loop() -> ResultType<()> {
 
     let window = Arc::new(window_builder.build::<(String, CustomEvent)>(&event_loop)?);
     window.set_ignore_cursor_events(true)?;
+    show_without_activation(&window)?;
 
     let context = Context::new(window.clone()).map_err(|e| {
         log::error!("Failed to create context: {}", e);
@@ -147,7 +150,7 @@ pub(super) fn create_event_loop() -> ResultType<()> {
 
                 for cursor in last_cursors.values() {
                     let (x, y) = (cursor.x, cursor.y);
-                    let size = 1.5f32;
+                    let size = 1.5f32 * cursor.scale;
 
                     let mut pb = PathBuilder::new();
                     pb.move_to(x, y);
@@ -177,7 +180,7 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                         black_paint.set_color_rgba8(0, 0, 0, 255);
                         black_paint.anti_alias = true;
                         let mut stroke = Stroke::default();
-                        stroke.width = 1.0f32;
+                        stroke.width = cursor.scale;
                         pixmap.stroke_path(
                             &path,
                             &black_paint,
@@ -219,6 +222,9 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                     }
                     last_cursors.insert(k, cursor);
                 }
+                CustomEvent::Clear => {
+                    last_cursors.remove(&k);
+                }
                 CustomEvent::Exit => {
                     *control_flow = ControlFlow::Exit;
                 }
@@ -227,4 +233,31 @@ pub(super) fn create_event_loop() -> ResultType<()> {
             _ => (),
         }
     });
+}
+
+fn show_without_activation(window: &tao::window::Window) -> ResultType<()> {
+    use winapi::um::winuser::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_EX_NOACTIVATE,
+    };
+
+    let hwnd = window.hwnd() as _;
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+        if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE as isize == 0
+            || SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            ) == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
 }

@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, kSecondaryMouseButton;
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:get/get.dart';
@@ -28,6 +31,8 @@ import 'package:flutter_hbb/native/custom_cursor.dart'
     if (dart.library.html) 'package:flutter_hbb/web/custom_cursor.dart';
 
 final SimpleWrapper<bool> _firstEnterImage = SimpleWrapper(false);
+
+enum _RemoteContextAction { audio }
 
 // Used to skip session close if "move to new window" is clicked.
 final Map<String, bool> closeSessionOnDispose = {};
@@ -112,6 +117,7 @@ class _RemotePageState extends State<RemotePage>
   late RxBool _remoteCursorMoved;
   late RxBool _keyboardEnabled;
   final _uniqueKey = UniqueKey();
+  final Set<int> _contextMenuPointers = {};
 
   var _blockableOverlayState = BlockableOverlayState();
 
@@ -485,6 +491,7 @@ class _RemotePageState extends State<RemotePage>
       _rawKeyFocusNode.unfocus();
     }
     stateGlobal.isFocused.value = false;
+    _ffi.inputModel.hideRemotePointer();
     _syncMacOSKeyboardGrab();
 
     // When window loses focus, temporarily release relative mouse mode constraints
@@ -868,6 +875,7 @@ class _RemotePageState extends State<RemotePage>
 
   void leaveView(PointerExitEvent evt) {
     _ffi.canvasModel.disableEdgeScroll();
+    _ffi.inputModel.hideRemotePointer();
 
     if (_ffi.ffiModel.keyboard) {
       _ffi.inputModel.tryMoveEdgeOnExit(evt.position);
@@ -910,7 +918,13 @@ class _RemotePageState extends State<RemotePage>
     return RawPointerMouseRegion(
       onEnter: onEnter,
       onExit: onExit,
+      consumePointerDown: _consumeContextMenuPointerDown,
+      consumePointerUp: _consumeContextMenuPointerUp,
+      consumePointerCancel: _consumeContextMenuPointerCancel,
       onPointerDown: (event) {
+        if (_ffi.ffiModel.interactionMode != RemoteInteractionMode.control) {
+          return;
+        }
         // A double check for blur status on Windows and macOS.
         // Note: If there's an `onPointerDown` event is triggered, `_isWindowBlur` is expected being false.
         // Sometimes the system does not send the necessary focus event to flutter. We should manually
@@ -935,10 +949,137 @@ class _RemotePageState extends State<RemotePage>
               reassert: !isInputSourceFlutter, allowInactiveLifecycle: true);
         } else if (!_rawKeyFocusNode.hasFocus) {
           _rawKeyFocusNode.requestFocus();
+        } else if (isWindows && _windowsCanFocusRemoteInput) {
+          _ffi.inputModel.enterOrLeave(true);
         }
       },
       inputModel: _ffi.inputModel,
       child: child,
+    );
+  }
+
+  bool _consumeContextMenuPointerDown(PointerDownEvent event) {
+    if (!isWindows ||
+        _ffi.inputModel.relativeMouseMode.value ||
+        (_ffi.inputModel.keyboardPerm &&
+            HardwareKeyboard.instance.isShiftPressed) ||
+        event.kind != PointerDeviceKind.mouse ||
+        event.buttons != kSecondaryMouseButton) {
+      return false;
+    }
+    _contextMenuPointers.add(event.pointer);
+    return true;
+  }
+
+  bool _consumeContextMenuPointerUp(PointerUpEvent event) {
+    if (!_contextMenuPointers.remove(event.pointer)) return false;
+    unawaited(_showRemoteContextMenu(event.position));
+    return true;
+  }
+
+  bool _consumeContextMenuPointerCancel(PointerCancelEvent event) =>
+      _contextMenuPointers.remove(event.pointer);
+
+  Future<void> _showRemoteContextMenu(Offset globalPosition) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final position = overlay.globalToLocal(globalPosition);
+    final action = await showMenu<_RemoteContextAction>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(position.dx, position.dy, 0, 0),
+        Offset.zero & overlay.size,
+      ),
+      items: const [
+        PopupMenuItem(
+          value: _RemoteContextAction.audio,
+          child: Row(
+            children: [
+              Icon(Icons.volume_up_rounded),
+              SizedBox(width: 8),
+              Text('Áudio remoto'),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (mounted && action == _RemoteContextAction.audio) {
+      await _showRemoteAudioDialog();
+    }
+  }
+
+  Future<void> _showRemoteAudioDialog() async {
+    final devicesValue = await bind.mainGetOption(key: 'audio-output-devices');
+    final selectedDevice = bind.mainGetLocalOption(key: 'audio-output-device');
+    final volumeValue = bind.mainGetLocalOption(key: 'audio-output-volume');
+    final devices = <String>[];
+    try {
+      for (final device in jsonDecode(devicesValue) as List<dynamic>) {
+        if (device is String && device.isNotEmpty) devices.add(device);
+      }
+    } on FormatException catch (error) {
+      debugPrint('Cannot read the audio output device list: $error');
+    }
+    if (!mounted) return;
+
+    var device = devices.contains(selectedDevice) ? selectedDevice : '';
+    var volume = (int.tryParse(volumeValue) ?? 100).clamp(0, 200).toDouble();
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: const Text('Áudio remoto'),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                DropdownButtonFormField<String>(
+                  value: device,
+                  isExpanded: true,
+                  decoration:
+                      const InputDecoration(labelText: 'Dispositivo de saída'),
+                  items: [
+                    const DropdownMenuItem(
+                      value: '',
+                      child: Text('Padrão do sistema'),
+                    ),
+                    ...devices.map((value) => DropdownMenuItem(
+                          value: value,
+                          child: Text(value, overflow: TextOverflow.ellipsis),
+                        )),
+                  ],
+                  onChanged: (value) {
+                    if (value == null) return;
+                    setState(() => device = value);
+                    unawaited(bind.mainSetLocalOption(
+                        key: 'audio-output-device', value: value));
+                  },
+                ),
+                const SizedBox(height: 20),
+                Text('Volume: ${volume.round()}%'),
+                Slider(
+                  min: 0,
+                  max: 200,
+                  divisions: 200,
+                  value: volume,
+                  label: '${volume.round()}%',
+                  onChanged: (value) => setState(() => volume = value),
+                  onChangeEnd: (value) => unawaited(bind.mainSetLocalOption(
+                      key: 'audio-output-volume',
+                      value: value.round().toString())),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Fechar'),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1124,26 +1265,30 @@ class _ImagePaintState extends State<ImagePaint> {
 
           return MouseRegion(
               cursor: cursorOverImage.isTrue
-                  ? c.cursorEmbedded
-                      ? SystemMouseCursors.none
-                      // Hide cursor when relative mouse mode is active
-                      : widget.ffi.inputModel.relativeMouseMode.value
+                  ? widget.ffi.ffiModel.interactionMode ==
+                          RemoteInteractionMode.pointer
+                      ? SystemMouseCursors.basic
+                      : c.cursorEmbedded
                           ? SystemMouseCursors.none
-                          : keyboardEnabled.isTrue
-                              ? (() {
-                                  if (remoteCursorMoved.isTrue) {
-                                    _lastRemoteCursorMoved = true;
-                                    return SystemMouseCursors.none;
-                                  } else {
-                                    if (_lastRemoteCursorMoved) {
-                                      _lastRemoteCursorMoved = false;
-                                      _firstEnterImage.value = true;
-                                    }
-                                    return _buildCustomCursor(
-                                        context, getCursorScale());
-                                  }
-                                }())
-                              : _buildDisabledCursor(context, getCursorScale())
+                          // Hide cursor when relative mouse mode is active
+                          : widget.ffi.inputModel.relativeMouseMode.value
+                              ? SystemMouseCursors.none
+                              : keyboardEnabled.isTrue
+                                  ? (() {
+                                      if (remoteCursorMoved.isTrue) {
+                                        _lastRemoteCursorMoved = true;
+                                        return SystemMouseCursors.none;
+                                      } else {
+                                        if (_lastRemoteCursorMoved) {
+                                          _lastRemoteCursorMoved = false;
+                                          _firstEnterImage.value = true;
+                                        }
+                                        return _buildCustomCursor(
+                                            context, getCursorScale());
+                                      }
+                                    }())
+                                  : _buildDisabledCursor(
+                                      context, getCursorScale())
                   : MouseCursor.defer,
               onHover: (evt) {},
               child: child);

@@ -404,7 +404,7 @@ impl WindowState {
 
         for cursor in self.last_cursors.values() {
             let (x, y) = (cursor.x, cursor.y);
-            let size = 1.5f32;
+            let size = 1.5f32 * cursor.scale;
 
             let mut pb = PathBuilder::new();
             pb.move_to(x, y);
@@ -433,7 +433,7 @@ impl WindowState {
                 black_paint.set_color_rgba8(0, 0, 0, 255);
                 black_paint.anti_alias = true;
                 let mut stroke = Stroke::default();
-                stroke.width = 1.0f32;
+                stroke.width = cursor.scale;
                 pixmap.stroke_path(&path, &black_paint, &stroke, Transform::identity(), None);
 
                 face.as_ref().map(|face| {
