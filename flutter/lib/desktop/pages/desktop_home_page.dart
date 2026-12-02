@@ -89,6 +89,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       if (_useWizeDeskLayout) ...[
         _buildWizeDeskHeader(context),
         if (!isOutgoingOnly) _buildAccessCard(context),
+        _buildWizeDeskUpdateButton(),
       ] else ...[
         Align(
           alignment: Alignment.center,
@@ -201,6 +202,32 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               icon: const Icon(Icons.settings_outlined, size: 20),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildWizeDeskUpdateButton() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+      child: SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          icon: const Icon(Icons.system_update_alt_outlined, size: 18),
+          label: Text(translate('Update')),
+          onPressed: () async {
+            try {
+              if (await launchUrl(
+                Uri.https('github.com', '/wizedev/WizeDesk/releases'),
+                mode: LaunchMode.externalApplication,
+              )) {
+                return;
+              }
+            } on PlatformException catch (error) {
+              debugPrint('Unable to open WizeDesk releases: ${error.code}');
+            }
+            if (mounted) showToast(translate('Failed'));
+          },
+        ),
       ),
     );
   }

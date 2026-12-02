@@ -1349,7 +1349,7 @@ impl AudioBuffer {
 
 impl AudioHandler {
     #[cfg(not(target_os = "linux"))]
-    fn configured_output_device(&self) -> ResultType<Device> {
+    fn configured_output_device(&self) -> Option<Device> {
         let configured = &self.audio_output_device;
         if !configured.is_empty() {
             match AUDIO_HOST.output_devices() {
@@ -1357,7 +1357,7 @@ impl AudioHandler {
                     if let Some(device) = devices
                         .find(|device| device.name().ok().as_deref() == Some(configured.as_str()))
                     {
-                        return Ok(device);
+                        return Some(device);
                     }
                     log::warn!(
                         "Configured audio output device is unavailable, using the system default: {configured}"
@@ -1366,9 +1366,7 @@ impl AudioHandler {
                 Err(err) => log::warn!("Failed to enumerate audio output devices: {err}"),
             }
         }
-        AUDIO_HOST
-            .default_output_device()
-            .with_context(|| "Failed to get default output device")
+        None
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -1426,7 +1424,22 @@ impl AudioHandler {
     /// Start the audio playback.
     #[cfg(not(target_os = "linux"))]
     fn start_audio(&mut self, format0: AudioFormat) -> ResultType<()> {
-        let device = self.configured_output_device()?;
+        if let Some(device) = self.configured_output_device() {
+            match self.start_audio_on_device(&format0, &device) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    log::warn!("Selected audio output failed, using system default: {err}")
+                }
+            }
+        }
+        let device = AUDIO_HOST
+            .default_output_device()
+            .context("Failed to get default output device")?;
+        self.start_audio_on_device(&format0, &device)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn start_audio_on_device(&mut self, format0: &AudioFormat, device: &Device) -> ResultType<()> {
         log::info!(
             "Using audio output device: \"{}\"",
             device.name().unwrap_or("".to_owned())
@@ -1445,16 +1458,16 @@ impl AudioHandler {
 
         self.sample_rate = (format0.sample_rate, config.sample_rate.0);
         let mut build_output_stream = |config: StreamConfig| match sample_format {
-            cpal::SampleFormat::I8 => self.build_output_stream::<i8>(&config, &device),
-            cpal::SampleFormat::I16 => self.build_output_stream::<i16>(&config, &device),
-            cpal::SampleFormat::I32 => self.build_output_stream::<i32>(&config, &device),
-            cpal::SampleFormat::I64 => self.build_output_stream::<i64>(&config, &device),
-            cpal::SampleFormat::U8 => self.build_output_stream::<u8>(&config, &device),
-            cpal::SampleFormat::U16 => self.build_output_stream::<u16>(&config, &device),
-            cpal::SampleFormat::U32 => self.build_output_stream::<u32>(&config, &device),
-            cpal::SampleFormat::U64 => self.build_output_stream::<u64>(&config, &device),
-            cpal::SampleFormat::F32 => self.build_output_stream::<f32>(&config, &device),
-            cpal::SampleFormat::F64 => self.build_output_stream::<f64>(&config, &device),
+            cpal::SampleFormat::I8 => self.build_output_stream::<i8>(&config, device),
+            cpal::SampleFormat::I16 => self.build_output_stream::<i16>(&config, device),
+            cpal::SampleFormat::I32 => self.build_output_stream::<i32>(&config, device),
+            cpal::SampleFormat::I64 => self.build_output_stream::<i64>(&config, device),
+            cpal::SampleFormat::U8 => self.build_output_stream::<u8>(&config, device),
+            cpal::SampleFormat::U16 => self.build_output_stream::<u16>(&config, device),
+            cpal::SampleFormat::U32 => self.build_output_stream::<u32>(&config, device),
+            cpal::SampleFormat::U64 => self.build_output_stream::<u64>(&config, device),
+            cpal::SampleFormat::F32 => self.build_output_stream::<f32>(&config, device),
+            cpal::SampleFormat::F64 => self.build_output_stream::<f64>(&config, device),
             f => bail!("unsupported audio format: {:?}", f),
         };
         if config.channels > format0.channels as _ {
@@ -1462,14 +1475,18 @@ impl AudioHandler {
                 channels: format0.channels as _,
                 ..config.clone()
             };
-            if let Err(_) = build_output_stream(no_rechannel_config) {
-                build_output_stream(config)?;
+            if build_output_stream(no_rechannel_config).is_ok() {
+                return Ok(());
             }
-        } else {
-            build_output_stream(config)?;
         }
-
-        Ok(())
+        match build_output_stream(config.clone()) {
+            Err(err) if config.buffer_size != cpal::BufferSize::Default => {
+                log::debug!("Trying the default audio buffer size: {err}");
+                config.buffer_size = cpal::BufferSize::Default;
+                build_output_stream(config)
+            }
+            result => result,
+        }
     }
 
     /// Handle audio format and create an audio decoder.
