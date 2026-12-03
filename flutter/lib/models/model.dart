@@ -130,6 +130,7 @@ class FfiModel with ChangeNotifier {
   bool _showMyCursor = false;
   bool _localInputBlocked = false;
   bool _waitingForInitialControl = false;
+  int _controlGrantEpoch = 0;
   RemoteInteractionMode _interactionMode = RemoteInteractionMode.control;
   WeakReference<FFI> parent;
   late final SessionID sessionId;
@@ -233,14 +234,17 @@ class FfiModel with ChangeNotifier {
       _permissions[k] = v == true || v == 'true';
     });
     // Only inited at remote page
-    if (parent.target?.connType == ConnType.defaultConn) {
+    final isRemoteDesktop = parent.target?.connType == ConnType.defaultConn;
+    final keyboardUpdated = evt.containsKey('keyboard');
+    if (isRemoteDesktop && keyboardUpdated) {
       KeyboardEnabledState.find(id).value = _permissions['keyboard'] != false;
     }
 
     // If keyboard permission was revoked while relative mouse mode is active,
     // forcefully disable relative mouse mode to prevent the user from being trapped.
     final hasKeyboardPerm = _permissions['keyboard'] != false;
-    if (hadKeyboardPerm && !hasKeyboardPerm) {
+    if (keyboardUpdated && !hasKeyboardPerm && hadKeyboardPerm) {
+      _controlGrantEpoch++;
       final inputModel = parent.target?.inputModel;
       if (inputModel != null && inputModel.relativeMouseMode.value) {
         inputModel.setRelativeMouseMode(false);
@@ -251,9 +255,10 @@ class FfiModel with ChangeNotifier {
       setInteractionMode(_pi.features.remotePointer
           ? RemoteInteractionMode.pointer
           : RemoteInteractionMode.viewOnly);
-    } else if (!hadKeyboardPerm &&
+    } else if (keyboardUpdated &&
         hasKeyboardPerm &&
-        parent.target?.connType == ConnType.defaultConn) {
+        (!hadKeyboardPerm || _waitingForInitialControl) &&
+        isRemoteDesktop) {
       _waitingForInitialControl = false;
       if (_localInputBlocked) {
         setViewOnly(id, true);
@@ -330,6 +335,7 @@ class FfiModel with ChangeNotifier {
   }
 
   clearPermissions() {
+    _controlGrantEpoch++;
     _inputBlocked = false;
     _permissions.clear();
     _waitingForInitialControl = _startsWithoutControl;
@@ -1872,12 +1878,16 @@ class FfiModel with ChangeNotifier {
   }
 
   Future<void> _enableRemoteControl(String id) async {
+    final epoch = ++_controlGrantEpoch;
     if (bind.sessionGetToggleOptionSync(
         sessionId: sessionId, arg: kOptionToggleViewOnly)) {
       await bind.sessionToggleOption(
           sessionId: sessionId, value: kOptionToggleViewOnly);
     }
-    if (!keyboard || _localInputBlocked || _waitingForInitialControl) return;
+    if (epoch != _controlGrantEpoch ||
+        !keyboard ||
+        _localInputBlocked ||
+        _waitingForInitialControl) return;
     parent.target?.inputModel.hideRemotePointer();
     setViewOnly(id, false);
     setInteractionMode(RemoteInteractionMode.control);

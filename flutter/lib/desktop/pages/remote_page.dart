@@ -116,6 +116,7 @@ class _RemotePageState extends State<RemotePage>
   late RxBool _zoomCursor;
   late RxBool _remoteCursorMoved;
   late RxBool _keyboardEnabled;
+  bool _windowsInputAllowed = false;
   final _uniqueKey = UniqueKey();
   final Set<int> _contextMenuPointers = {};
 
@@ -154,6 +155,9 @@ class _RemotePageState extends State<RemotePage>
   void initState() {
     super.initState();
     _ffi = FFI(widget.sessionId);
+    if (isWindows) {
+      _ffi.ffiModel.addListener(_syncWindowsRemoteInputPermission);
+    }
     if (isMacOS) {
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;
@@ -284,6 +288,18 @@ class _RemotePageState extends State<RemotePage>
   // inactive tab could hand remote input to this page.
   bool get _windowsCanFocusRemoteInput =>
       _isSelectedTab && _blockableOverlayState.middleBlocked.isFalse;
+
+  void _syncWindowsRemoteInputPermission() {
+    final allowed = _ffi.inputModel.keyboardPerm;
+    if (allowed == _windowsInputAllowed) return;
+    _windowsInputAllowed = allowed;
+    if (!allowed ||
+        (!_isWindowBlur &&
+            _windowsCanFocusRemoteInput &&
+            _rawKeyFocusNode.hasFocus)) {
+      _ffi.inputModel.enterOrLeave(allowed);
+    }
+  }
 
   bool get _isMacOSKeyboardContextActive {
     return stateGlobal.isFocused.value && !_isWindowBlur && _isSelectedTab;
@@ -645,6 +661,9 @@ class _RemotePageState extends State<RemotePage>
   @override
   Future<void> dispose() async {
     final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;
+    if (isWindows) {
+      _ffi.ffiModel.removeListener(_syncWindowsRemoteInputPermission);
+    }
 
     // https://github.com/flutter/flutter/issues/64935
     if (isMacOS) {

@@ -1172,7 +1172,7 @@ class InputModel {
       bind.sessionEnterOrLeave(
           sessionId: sessionId, enter: enter && (!isWindows || keyboardPerm));
     }
-    if (!isWeb && enter) {
+    if (!isWeb && enter && (!isWindows || keyboardPerm)) {
       bind.setCurSessionId(sessionId: sessionId);
     }
   }
