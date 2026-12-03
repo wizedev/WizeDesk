@@ -334,7 +334,7 @@ pub fn new_cursor() -> ServiceTmpl<MouseCursorSub> {
 }
 
 pub fn new_pos() -> GenericService {
-    let svc = EmptyExtraFieldService::new(NAME_POS.to_owned(), false);
+    let svc = EmptyExtraFieldService::new(NAME_POS.to_owned(), cfg!(windows));
     GenericService::repeat::<StatePos, _, _>(&svc.clone(), 33, run_pos);
     svc.sp
 }

@@ -2401,7 +2401,10 @@ impl LoginConfigHandler {
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();
         }
-        if view_only || self.get_toggle_option("show-remote-cursor") {
+        // The Windows Flutter viewer starts with local control disabled.
+        let starts_without_control =
+            cfg!(all(windows, feature = "flutter")) && self.conn_type == ConnType::DEFAULT_CONN;
+        if starts_without_control || view_only || self.get_toggle_option("show-remote-cursor") {
             msg.show_remote_cursor = BoolOption::Yes.into();
         }
         if view_only && self.get_toggle_option("show-my-cursor") {

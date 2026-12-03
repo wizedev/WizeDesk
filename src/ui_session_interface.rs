@@ -632,6 +632,24 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn set_option(&self, k: String, mut v: String) {
+        #[cfg(all(windows, feature = "flutter"))]
+        if k == "wizedesk-session-show-remote-cursor" && self.is_default() {
+            use hbb_common::message_proto::option_message::BoolOption;
+
+            let mut option = OptionMessage::new();
+            option.show_remote_cursor = match v.as_str() {
+                "true" => BoolOption::Yes,
+                "false" => BoolOption::No,
+                _ => return,
+            }
+            .into();
+            let mut misc = Misc::new();
+            misc.set_option(option);
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            self.send(Data::Message(msg));
+            return;
+        }
         let mut lc = self.lc.write().unwrap();
         if k.eq("remote_dir") {
             v = lc.get_all_remote_dir(v);

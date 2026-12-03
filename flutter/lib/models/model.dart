@@ -1832,11 +1832,15 @@ class FfiModel with ChangeNotifier {
     // because below rx not used in mobile version, so not initialized, below code will cause crash
     // current our flutter code quality is fucking shit now. !!!!!!!!!!!!!!!!
     try {
-      if (value) {
-        ShowRemoteCursorState.find(id).value = value;
-      } else {
-        ShowRemoteCursorState.find(id).value = bind.sessionGetToggleOptionSync(
-            sessionId: sessionId, arg: 'show-remote-cursor');
+      final showRemoteCursor = value ||
+          bind.sessionGetToggleOptionSync(
+              sessionId: sessionId, arg: 'show-remote-cursor');
+      ShowRemoteCursorState.find(id).value = showRemoteCursor;
+      if (_startsWithoutControl && _viewOnly != value) {
+        unawaited(bind.sessionPeerOption(
+            sessionId: sessionId,
+            name: 'wizedesk-session-show-remote-cursor',
+            value: showRemoteCursor.toString()));
       }
     } catch (e) {
       //

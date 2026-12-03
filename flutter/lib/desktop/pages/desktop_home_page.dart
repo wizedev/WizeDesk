@@ -33,6 +33,7 @@ class DesktopHomePage extends StatefulWidget {
 }
 
 const borderColor = Color(0xFF2F65BA);
+const _wizeDeskVersion = 'v0.5.1';
 
 class _DesktopHomePageState extends State<DesktopHomePage>
     with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
@@ -181,6 +182,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   }
 
   Widget _buildWizeDeskHeader(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 20, 12, 20),
       child: Row(
@@ -188,11 +190,15 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           Image.asset('assets/wizedesk.png', width: 40, height: 40),
           const SizedBox(width: 10),
           Expanded(
-            child: Text('WizeDesk',
-                style: Theme.of(context)
-                    .textTheme
-                    .titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w700)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('WizeDesk',
+                    style: textTheme.titleLarge
+                        ?.copyWith(fontWeight: FontWeight.w700)),
+                Text(_wizeDeskVersion, style: textTheme.bodySmall),
+              ],
+            ),
           ),
           if (!bind.isDisableSettings())
             IconButton(

@@ -192,8 +192,9 @@ class _RemotePageState extends State<RemotePage>
     _ffi.dialogManager.loadMobileActionsOverlayVisible();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // Session option should be set after models.dart/FFI.start
-      _showRemoteCursor.value = bind.sessionGetToggleOptionSync(
-          sessionId: sessionId, arg: 'show-remote-cursor');
+      _showRemoteCursor.value = _ffi.ffiModel.viewOnly ||
+          bind.sessionGetToggleOptionSync(
+              sessionId: sessionId, arg: 'show-remote-cursor');
       _zoomCursor.value = bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: kOptionZoomCursor);
     });
@@ -1107,6 +1108,7 @@ class _RemotePageState extends State<RemotePage>
                         zoomCursor: _zoomCursor,
                         cursorOverImage: _cursorOverImage,
                         keyboardEnabled: _keyboardEnabled,
+                        showRemoteCursor: _showRemoteCursor,
                         remoteCursorMoved: _remoteCursorMoved,
                         listenerBuilder: (child) =>
                             _buildRawTouchAndPointerRegion(
@@ -1209,6 +1211,7 @@ class ImagePaint extends StatefulWidget {
   final RxBool zoomCursor;
   final RxBool cursorOverImage;
   final RxBool keyboardEnabled;
+  final RxBool showRemoteCursor;
   final RxBool remoteCursorMoved;
   final Widget Function(Widget)? listenerBuilder;
 
@@ -1219,6 +1222,7 @@ class ImagePaint extends StatefulWidget {
       required this.zoomCursor,
       required this.cursorOverImage,
       required this.keyboardEnabled,
+      required this.showRemoteCursor,
       required this.remoteCursorMoved,
       this.listenerBuilder})
       : super(key: key);
@@ -1275,7 +1279,8 @@ class _ImagePaintState extends State<ImagePaint> {
                               ? SystemMouseCursors.none
                               : keyboardEnabled.isTrue
                                   ? (() {
-                                      if (remoteCursorMoved.isTrue) {
+                                      if (widget.showRemoteCursor.isTrue &&
+                                          remoteCursorMoved.isTrue) {
                                         _lastRemoteCursorMoved = true;
                                         return SystemMouseCursors.none;
                                       } else {
@@ -1404,6 +1409,9 @@ class _ImagePaintState extends State<ImagePaint> {
 
   MouseCursor _buildCustomCursor(BuildContext context, double scale) {
     final cursor = Provider.of<CursorModel>(context);
+    if (isWindows && cursor.cache == null) {
+      return SystemMouseCursors.basic;
+    }
     final cache = cursor.cache ?? preDefaultCursor.cache;
     return buildCursorOfCache(cursor, scale, cache);
   }
@@ -1549,8 +1557,8 @@ class CursorPaint extends StatelessWidget {
       }
     }
 
-    double x = (m.x - hotx) * c.scale + cx;
-    double y = (m.y - hoty) * c.scale + cy;
+    double x = m.x * c.scale + cx - hotx;
+    double y = m.y * c.scale + cy - hoty;
     double scale = 1.0;
     final isViewOriginal = c.viewStyle.style == kRemoteViewStyleOriginal;
     if (zoomCursor.value || isViewOriginal) {
