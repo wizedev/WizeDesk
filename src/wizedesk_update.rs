@@ -346,12 +346,21 @@ fn start_helper() -> ResultType<()> {
     fs::create_dir_all(&helper)?;
     let app = helper.join("WizeDesk.exe");
     fs::copy(&current, &app)?;
-    fs::copy(
-        parent.join("librustdesk.dll"),
-        helper.join("librustdesk.dll"),
-    )?;
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file()
+            && entry
+                .path()
+                .extension()
+                .and_then(OsStr::to_str)
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+        {
+            fs::copy(entry.path(), helper.join(entry.file_name()))?;
+        }
+    }
     Command::new(app)
         .args([APPLY_ARG, &process::id().to_string()])
+        .current_dir(&helper)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;
     Ok(())
