@@ -60,7 +60,7 @@ Publique `WizeDesk.exe` e `wizedesk-update.json` como anexos de uma release marc
 
 ### Habilitação dos downloads
 
-1. Hospede `tools/wizedesk-updates/server.mjs` em um serviço Node.js com HTTPS na entrada. O comando de inicialização é `node tools/wizedesk-updates/server.mjs`, que usa a porta indicada por `PORT` ou `8080`.
+1. Publique o Worker na sua conta Cloudflare com `npx wrangler deploy --config tools/wizedesk-updates/wrangler.toml`. O módulo `service.mjs` também pode ser usado em outro serviço Node.js com HTTPS na entrada, iniciando `node tools/wizedesk-updates/server.mjs`.
 2. Configure `WIZEDESK_GITHUB_TOKEN` como segredo do serviço, com um token granular de leitura de **Contents** limitado ao repositório privado `wizedev/WizeDesk`.
 3. Gere um convite por pessoa com `node tools/wizedesk-updates/release.mjs invite https://SEU-SERVICO`. Entregue o convite à pessoa e coloque apenas o digest emitido na lista JSON do segredo `WIZEDESK_INVITES`. Remover o digest revoga o acesso dessa pessoa.
 
