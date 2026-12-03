@@ -3,17 +3,21 @@ use super::{
     win_linux::{create_font_face, draw_text},
     Cursor, CustomEvent,
 };
-use hbb_common::{anyhow::anyhow, log, ResultType};
-use softbuffer::{Context, Surface};
-use std::{collections::HashMap, num::NonZeroU32, sync::Arc, time::Instant};
+use hbb_common::{log, tokio::sync::mpsc::unbounded_channel, ResultType};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 use tao::{
-    dpi::{PhysicalPosition, PhysicalSize},
-    event::{Event, WindowEvent},
+    event::{Event, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder},
-    platform::windows::{WindowBuilderExtWindows, WindowExtWindows},
+    platform::windows::WindowBuilderExtWindows,
     window::WindowBuilder,
 };
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, PixmapMut, Stroke, Transform};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Stroke, Transform};
+
+mod layered;
+use layered::LayeredSurface;
 
 pub(super) fn create_event_loop() -> ResultType<()> {
     let face = match create_font_face() {
@@ -25,43 +29,15 @@ pub(super) fn create_event_loop() -> ResultType<()> {
     };
 
     let event_loop = EventLoopBuilder::<(String, CustomEvent)>::with_user_event().build();
-    let mut window_builder = WindowBuilder::new()
+    let window = WindowBuilder::new()
         .with_title("RustDesk whiteboard")
-        .with_transparent(true)
-        .with_always_on_top(true)
         .with_skip_taskbar(true)
         .with_focused(false)
         .with_visible(false)
-        .with_decorations(false);
-
-    let mut final_size = None;
-    if let Ok((x, y, w, h)) = super::server::get_displays_rect() {
-        if w > 0 && h > 0 {
-            final_size = Some(PhysicalSize::new(w, h));
-            window_builder = window_builder
-                .with_position(PhysicalPosition::new(x, y))
-                .with_inner_size(PhysicalSize::new(1, 1));
-        } else {
-            window_builder =
-                window_builder.with_fullscreen(Some(tao::window::Fullscreen::Borderless(None)));
-        }
-    } else {
-        window_builder =
-            window_builder.with_fullscreen(Some(tao::window::Fullscreen::Borderless(None)));
-    }
-
-    let window = Arc::new(window_builder.build::<(String, CustomEvent)>(&event_loop)?);
-    window.set_ignore_cursor_events(true)?;
-    show_without_activation(&window)?;
-
-    let context = Context::new(window.clone()).map_err(|e| {
-        log::error!("Failed to create context: {}", e);
-        anyhow!(e.to_string())
-    })?;
-    let mut surface = Surface::new(&context, window.clone()).map_err(|e| {
-        log::error!("Failed to create surface: {}", e);
-        anyhow!(e.to_string())
-    })?;
+        .with_decorations(false)
+        .build::<(String, CustomEvent)>(&event_loop)?;
+    let (x, y, width, height) = super::server::get_displays_rect()?;
+    let mut surface = LayeredSurface::new(window, x, y, width, height)?;
 
     let proxy = event_loop.create_proxy();
     EVENT_PROXY.write().unwrap().replace(proxy);
@@ -71,14 +47,16 @@ pub(super) fn create_event_loop() -> ResultType<()> {
             let _ = EVENT_PROXY.write().unwrap().take();
         }),
     };
+    let (tx_exit, rx_exit) = unbounded_channel();
+    std::thread::spawn(move || super::server::start_ipc(rx_exit));
 
     let mut ripples: Vec<Ripple> = Vec::new();
     let mut last_cursors: HashMap<String, Cursor> = HashMap::new();
-    let mut resized = final_size.is_none();
+    let mut dirty = false;
+    let mut last_display_check = Instant::now();
 
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Poll;
-
+        let _keep_ipc_running = &tx_exit;
         match event {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::CloseRequested => {
@@ -86,47 +64,35 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                 }
                 _ => {}
             },
-            Event::RedrawRequested(_) => {
-                if !resized {
-                    if let Some(size) = final_size.take() {
-                        window.set_inner_size(size);
-                    }
-                    resized = true;
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                dirty = true;
+            }
+            Event::MainEventsCleared if dirty => {
+                dirty = false;
+                Ripple::retain_active(&mut ripples);
+                *control_flow = if ripples.is_empty() {
+                    ControlFlow::Wait
+                } else {
+                    ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
+                };
+                if last_cursors.is_empty() && ripples.is_empty() {
+                    surface.hide();
                     return;
                 }
-
-                let (width, height) = {
-                    let size = window.inner_size();
-                    (size.width, size.height)
-                };
-
-                let (Some(width), Some(height)) = (NonZeroU32::new(width), NonZeroU32::new(height))
-                else {
-                    return;
-                };
-                if let Err(e) = surface.resize(width, height) {
-                    log::error!("Failed to resize surface: {}", e);
-                    return;
-                }
-
-                let mut buffer = match surface.buffer_mut() {
-                    Ok(buf) => buf,
-                    Err(e) => {
-                        log::error!("Failed to get buffer: {}", e);
-                        return;
+                if last_display_check.elapsed() >= Duration::from_millis(500) {
+                    last_display_check = Instant::now();
+                    if let Err(e) = super::server::get_displays_rect()
+                        .and_then(|(x, y, w, h)| surface.set_geometry(x, y, w, h))
+                    {
+                        log::warn!("Failed to update whiteboard geometry: {}", e);
                     }
-                };
-                let Some(mut pixmap) = PixmapMut::from_bytes(
-                    bytemuck::cast_slice_mut(&mut buffer),
-                    width.get(),
-                    height.get(),
-                ) else {
+                }
+                let Some(mut pixmap) = surface.pixmap() else {
                     log::error!("Failed to create pixmap from buffer");
                     return;
                 };
                 pixmap.fill(Color::TRANSPARENT);
 
-                Ripple::retain_active(&mut ripples);
                 for ripple in &ripples {
                     let (radius, alpha) = ripple.get_radius_alpha();
 
@@ -203,13 +169,9 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                     }
                 }
 
-                if let Err(e) = buffer.present() {
-                    log::error!("Failed to present surface: {}", e);
-                    return;
+                if let Err(e) = surface.present() {
+                    log::warn!("Failed to present whiteboard overlay: {}", e);
                 }
-            }
-            Event::MainEventsCleared => {
-                window.request_redraw();
             }
             Event::UserEvent((k, evt)) => match evt {
                 CustomEvent::Cursor(cursor) => {
@@ -221,43 +183,16 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                         });
                     }
                     last_cursors.insert(k, cursor);
+                    dirty = true;
                 }
                 CustomEvent::Clear => {
-                    last_cursors.remove(&k);
+                    dirty |= last_cursors.remove(&k).is_some();
                 }
                 CustomEvent::Exit => {
                     *control_flow = ControlFlow::Exit;
                 }
-                _ => {}
             },
             _ => (),
         }
     });
-}
-
-fn show_without_activation(window: &tao::window::Window) -> ResultType<()> {
-    use winapi::um::winuser::{
-        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WS_EX_NOACTIVATE,
-    };
-
-    let hwnd = window.hwnd() as _;
-    unsafe {
-        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE as isize;
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
-        if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE as isize == 0
-            || SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
-            ) == 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
-    }
-    Ok(())
 }

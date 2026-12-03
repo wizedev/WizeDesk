@@ -9,7 +9,7 @@ use hbb_common::{
     bail, log, sleep,
     tokio::{
         self,
-        sync::mpsc::{unbounded_channel, UnboundedSender},
+        sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
         time::interval_at,
     },
     ResultType,
@@ -48,9 +48,6 @@ pub fn cursor_position(x: f32, y: f32) -> (f32, f32) {
 }
 
 pub fn register_whiteboard(k: String) {
-    std::thread::spawn(|| {
-        allow_err!(start_whiteboard_());
-    });
     let mut conns = CONNS.write().unwrap();
     if !conns.contains_key(&k) {
         conns.insert(
@@ -65,17 +62,32 @@ pub fn register_whiteboard(k: String) {
             },
         );
     }
+    start_whiteboard();
+}
+
+#[cfg(windows)]
+pub fn clear_whiteboard(k: String) {
+    let mut conns = CONNS.write().unwrap();
+    if let Some(conn) = conns.get_mut(&k) {
+        conn.last_cursor_evt.evt = None;
+        conn.last_cursor_evt.c = 0;
+        if let Some(tx) = TX_WHITEBOARD.read().unwrap().as_ref() {
+            allow_err!(tx.send((k, CustomEvent::Clear)));
+        }
+    }
 }
 
 pub fn unregister_whiteboard(k: String) {
     let mut conns = CONNS.write().unwrap();
     conns.remove(&k);
+    #[cfg(not(windows))]
     let is_conns_empty = conns.is_empty();
-    drop(conns);
 
     TX_WHITEBOARD.read().unwrap().as_ref().map(|tx| {
         allow_err!(tx.send((k, CustomEvent::Clear)));
     });
+    drop(conns);
+    #[cfg(not(windows))]
     if is_conns_empty {
         std::thread::spawn(|| {
             let mut whiteboard = TX_WHITEBOARD.write().unwrap();
@@ -142,24 +154,40 @@ fn tx_send_event(conn: &mut Conn, k: String, event: CustomEvent) {
         }
     }
 
-    TX_WHITEBOARD.read().unwrap().as_ref().map(|tx| {
-        allow_err!(tx.send((k, event)));
+    allow_err!(start_whiteboard().send((k, event)));
+}
+
+fn start_whiteboard() -> UnboundedSender<(String, CustomEvent)> {
+    let mut tx_whiteboard = TX_WHITEBOARD.write().unwrap();
+    if let Some(tx) = tx_whiteboard.as_ref().filter(|tx| !tx.is_closed()) {
+        return tx.clone();
+    }
+    let (tx, rx) = unbounded_channel();
+    tx_whiteboard.replace(tx.clone());
+    let worker_tx = tx.clone();
+    std::thread::spawn(move || {
+        allow_err!(start_whiteboard_(rx));
+        let mut current = TX_WHITEBOARD.write().unwrap();
+        if current
+            .as_ref()
+            .is_some_and(|tx| tx.same_channel(&worker_tx))
+        {
+            current.take();
+        }
     });
+    tx
 }
 
 #[tokio::main(flavor = "current_thread")]
-async fn start_whiteboard_() -> ResultType<()> {
-    let mut tx_whiteboard = TX_WHITEBOARD.write().unwrap();
-    if tx_whiteboard.is_some() {
-        log::warn!("Whiteboard already started");
-        return Ok(());
-    }
-
-    loop {
+async fn start_whiteboard_(mut rx: UnboundedReceiver<(String, CustomEvent)>) -> ResultType<()> {
+    for _ in 0..10 {
         if !crate::platform::is_prelogin() {
             break;
         }
         sleep(1.).await;
+    }
+    if crate::platform::is_prelogin() {
+        bail!("Whiteboard needs an interactive desktop");
     }
     let mut stream = None;
     if let Ok(s) = ipc::connect(1000, "_whiteboard").await {
@@ -220,16 +248,6 @@ async fn start_whiteboard_() -> ResultType<()> {
     }
 
     let mut stream = stream.ok_or(anyhow!("none stream"))?;
-    let (tx, mut rx) = unbounded_channel();
-    tx_whiteboard.replace(tx);
-    drop(tx_whiteboard);
-    let _call_on_ret = crate::common::SimpleCallOnReturn {
-        b: true,
-        f: Box::new(move || {
-            let _ = TX_WHITEBOARD.write().unwrap().take();
-        }),
-    };
-
     let dur = tokio::time::Duration::from_millis(300);
     let mut timer = interval_at(tokio::time::Instant::now() + dur, dur);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -241,7 +259,7 @@ async fn start_whiteboard_() -> ResultType<()> {
                         if matches!(data.1, CustomEvent::Exit) {
                             break;
                         } else {
-                            allow_err!(stream.send(&Data::Whiteboard(data)).await);
+                            stream.send(&Data::Whiteboard(data)).await?;
                             timer.reset();
                         }
                     }
@@ -251,14 +269,21 @@ async fn start_whiteboard_() -> ResultType<()> {
                 }
             },
             _ = timer.tick() => {
-                let mut conns = CONNS.write().unwrap();
-                for (k, conn) in conns.iter_mut() {
-                    if conn.last_cursor_evt.tm.elapsed().as_millis() > 300 {
-                        if let Some(evt) = conn.last_cursor_evt.evt.take() {
-                            allow_err!(stream.send(&Data::Whiteboard((k.clone(), evt))).await);
-                            conn.last_cursor_evt.c = 0;
+                let pending = {
+                    let mut conns = CONNS.write().unwrap();
+                    let mut pending = Vec::new();
+                    for (k, conn) in conns.iter_mut() {
+                        if conn.last_cursor_evt.tm.elapsed().as_millis() > 300 {
+                            if let Some(evt) = conn.last_cursor_evt.evt.take() {
+                                pending.push((k.clone(), evt));
+                                conn.last_cursor_evt.c = 0;
+                            }
                         }
                     }
+                    pending
+                };
+                for event in pending {
+                    stream.send(&Data::Whiteboard(event)).await?;
                 }
             }
         }

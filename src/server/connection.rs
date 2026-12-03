@@ -2278,6 +2278,9 @@ impl Connection {
             self.last_remote_pointer_update = None;
             if self.remote_pointer_visible {
                 self.remote_pointer_visible = false;
+                #[cfg(windows)]
+                whiteboard::clear_whiteboard(key);
+                #[cfg(not(windows))]
                 whiteboard::unregister_whiteboard(key);
             }
             return;

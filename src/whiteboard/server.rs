@@ -1,6 +1,6 @@
 use super::CustomEvent;
 use crate::ipc::{new_listener, Connection, Data};
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 use hbb_common::tokio::sync::mpsc::unbounded_channel;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use hbb_common::ResultType;
@@ -31,7 +31,14 @@ type RippleFloat = f32;
 #[cfg(target_os = "linux")]
 pub use super::linux::run;
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(windows)]
+pub fn run() {
+    if let Err(e) = super::create_event_loop() {
+        log::error!("Failed to create event loop: {}", e);
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub fn run() {
     let (tx_exit, rx_exit) = unbounded_channel();
     std::thread::spawn(move || {
@@ -115,6 +122,9 @@ async fn handle_new_stream(mut conn: Connection) {
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(super) fn get_displays_rect() -> ResultType<(i32, i32, u32, u32)> {
     let displays = crate::server::display_service::try_get_displays()?;
+    if displays.is_empty() {
+        hbb_common::bail!("No displays for the whiteboard");
+    }
     let mut min_x = i32::MAX;
     let mut min_y = i32::MAX;
     let mut max_x = i32::MIN;
