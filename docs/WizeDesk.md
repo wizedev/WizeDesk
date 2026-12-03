@@ -2,6 +2,13 @@
 
 O WizeDesk é uma versão do RustDesk com ponteiro colaborativo, ajustes de áudio e distribuição portátil. Consulte a licença e os avisos do projeto na raiz.
 
+## v0.5
+
+- Executável portátil único para Windows, com ícone próprio e tela inicial simplificada.
+- Botões para copiar o ID e a senha temporária. O botão **Atualizar** abre as Releases privadas.
+- Ponteiro colaborativo e controle remoto de mouse e teclado liberado pelo Host por sessão no Windows.
+- Menu de áudio com volume de 0% a 200% e seleção da saída local. O app tenta a saída padrão do Windows se a selecionada falhar.
+
 ## Checkout novo
 
 Na raiz do repositório, inicialize a dependência na revisão fixada e aplique as adaptações do WizeDesk uma vez:
