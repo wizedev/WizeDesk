@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/wizedesk_controls.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -353,12 +354,18 @@ Widget buildConnectionCard(Client client) {
       key: ValueKey(client.id),
       children: [
         _CmHeader(client: client),
+        if (client.type_() == ClientType.remote && !client.disconnected)
+          _CmAdvancedAccess(client: client),
         client.type_() == ClientType.file ||
                 client.type_() == ClientType.portForward ||
                 client.type_() == ClientType.terminal ||
                 client.disconnected
             ? Offstage()
-            : _PrivilegeBoard(client: client),
+            : Obx(() => _PrivilegeBoard(
+                  client: client,
+                  advanced: client.advancedAccess.value &&
+                      client.advancedAccessRequested.value,
+                )),
         Expanded(
           child: Align(
             alignment: Alignment.bottomCenter,
@@ -380,6 +387,48 @@ class _AppIcon extends StatelessWidget {
       child: loadIcon(30),
     );
   }
+}
+
+class _CmAdvancedAccess extends StatelessWidget {
+  const _CmAdvancedAccess({required this.client});
+
+  final Client client;
+
+  @override
+  Widget build(BuildContext context) => Obx(() {
+        final approved = client.advancedAccess.value;
+        final requested = client.advancedAccessRequested.value;
+        final canApprove = bind.mainGetBuildinOption(
+                key: kOptionEnablePermChangeInAcceptWindow) !=
+            'N';
+        return Tooltip(
+          message: requested && !approved
+              ? wizeDeskAdvancedAccessPeerRequestedLabel
+              : wizeDeskAdvancedAccessLabel,
+          child: OutlinedButton.icon(
+            icon: Icon(approved ? Icons.lock_open : Icons.lock_outline),
+            label: Text(wizeDeskAdvancedAccessLabel),
+            style: requested && !approved
+                ? OutlinedButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.primary,
+                    side: BorderSide(
+                        color: Theme.of(context).colorScheme.primary))
+                : null,
+            onPressed: approved || canApprove
+                ? () async {
+                    if (!approved &&
+                        !await confirmWizeDeskAdvancedAccess(context)) return;
+                    if (!context.mounted || client.disconnected) return;
+                    await bind.cmSwitchPermission(
+                        connId: client.id,
+                        name: 'advanced_access',
+                        enabled: !approved);
+                    client.advancedAccess.value = !approved;
+                  }
+                : null,
+          ),
+        );
+      });
 }
 
 class _CloseButton extends StatelessWidget {
@@ -601,7 +650,11 @@ class _CmHeaderState extends State<_CmHeader>
 class _PrivilegeBoard extends StatefulWidget {
   final Client client;
 
-  const _PrivilegeBoard({Key? key, required this.client}) : super(key: key);
+  final bool advanced;
+
+  const _PrivilegeBoard(
+      {Key? key, required this.client, required this.advanced})
+      : super(key: key);
 
   @override
   State<StatefulWidget> createState() => _PrivilegeBoardState();
@@ -776,21 +829,22 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                         translate('Enable file copy and paste'),
                         canModify: canModifyPermission,
                       ),
-                      buildPermissionIcon(
-                        client.restart,
-                        Icons.restart_alt_rounded,
-                        (enabled) {
-                          bind.cmSwitchPermission(
-                              connId: client.id,
-                              name: "restart",
-                              enabled: enabled);
-                          setState(() {
-                            client.restart = enabled;
-                          });
-                        },
-                        translate('Enable remote restart'),
-                        canModify: canModifyPermission,
-                      ),
+                      if (widget.advanced)
+                        buildPermissionIcon(
+                          client.restart,
+                          Icons.restart_alt_rounded,
+                          (enabled) {
+                            bind.cmSwitchPermission(
+                                connId: client.id,
+                                name: "restart",
+                                enabled: enabled);
+                            setState(() {
+                              client.restart = enabled;
+                            });
+                          },
+                          translate('Enable remote restart'),
+                          canModify: canModifyPermission,
+                        ),
                       buildPermissionIcon(
                         client.recording,
                         Icons.videocam_rounded,
@@ -807,7 +861,7 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                         canModify: canModifyPermission,
                       ),
                       // only windows support block input
-                      if (isWindows)
+                      if (widget.advanced && isWindows)
                         buildPermissionIcon(
                           client.blockInput,
                           Icons.block,
@@ -823,7 +877,8 @@ class _PrivilegeBoardState extends State<_PrivilegeBoard> {
                           translate('Enable blocking user input'),
                           canModify: canModifyPermission,
                         ),
-                      if (bind.mainSupportedPrivacyModeImpls() != '[]')
+                      if (widget.advanced &&
+                          bind.mainSupportedPrivacyModeImpls() != '[]')
                         buildPermissionIcon(
                           client.privacyMode,
                           Icons.visibility_off,

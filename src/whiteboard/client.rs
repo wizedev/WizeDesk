@@ -137,6 +137,7 @@ pub fn update_whiteboard(k: String, e: CustomEvent) {
                     scale: cursor.scale,
                     immediate: cursor.immediate,
                     style: cursor.style,
+                    gradient_end: cursor.gradient_end,
                 });
                 tx_send_event(conn, k, click_evt);
             }

@@ -516,6 +516,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi,
   }
   // restart
   if (includeRestart &&
+      !(isDesktop && !isWebDesktop) &&
+      ffiModel.advancedAccessEnabled &&
       isDefaultConn &&
       perms['restart'] != false &&
       (pi.platform == kPeerPlatformLinux ||
@@ -538,6 +540,8 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi,
   }
   // blockUserInput
   if (isDefaultConn &&
+      !(isDesktop && !isWebDesktop) &&
+      ffiModel.advancedAccessEnabled &&
       ffi.ffiModel.keyboard &&
       ffi.ffiModel.permissions['block_input'] != false &&
       pi.platform == kPeerPlatformWindows) // privacy-mode != true ??
@@ -1043,6 +1047,7 @@ var togglePrivacyModeTime = DateTime.now().subtract(const Duration(hours: 1));
 List<TToggleMenu> toolbarPrivacyMode(
     RxString privacyModeState, BuildContext context, String id, FFI ffi) {
   final ffiModel = ffi.ffiModel;
+  if (!ffiModel.advancedAccessEnabled) return [];
   final pi = ffiModel.pi;
   final sessionId = ffi.sessionId;
   final hasPrivacyModePermission =

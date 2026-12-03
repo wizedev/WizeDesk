@@ -1839,6 +1839,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             Ok(Permission::PrivacyMode) => {
                                 self.handler.set_permission("privacy_mode", p.enabled);
                             }
+                            Ok(Permission::WizeDeskAdvancedAccess) => {
+                                self.handler.set_permission("wizedesk_advanced_access", p.enabled);
+                            }
                             _ => {}
                         }
                     }

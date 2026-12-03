@@ -1305,6 +1305,7 @@ pub fn handle_mouse_show_cursor_(evt: &MouseEvent, conn: i32, username: String, 
                     scale: 1.0,
                     immediate: false,
                     style: 0,
+                    gradient_end: 0,
                 }),
             );
         }
@@ -1332,6 +1333,7 @@ pub fn handle_mouse_show_cursor_(evt: &MouseEvent, conn: i32, username: String, 
                         scale: 1.0,
                         immediate: false,
                         style: 0,
+                        gradient_end: 0,
                     }),
                 );
             }

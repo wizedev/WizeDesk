@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
+import 'package:flex_color_picker/flex_color_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -185,56 +188,317 @@ class _UpdateInviteDialogState extends State<_UpdateInviteDialog> {
       );
 }
 
-class WizeDeskPointerStyle extends StatefulWidget {
-  const WizeDeskPointerStyle({super.key});
+String get wizeDeskAdvancedAccessLabel =>
+    _label('Acesso avançado', 'Advanced access');
+String get wizeDeskAdvancedAccessPendingLabel => _label(
+    'Aguardando o aceite do Host e a liberação do controle.',
+    'Waiting for host approval and remote control permission.');
+String get wizeDeskAdvancedAccessPeerRequestedLabel => _label(
+    'O visitante solicitou acesso avançado.',
+    'The viewer requested advanced access.');
 
-  @override
-  State<WizeDeskPointerStyle> createState() => _WizeDeskPointerStyleState();
+Future<bool> confirmWizeDeskAdvancedAccess(BuildContext context) async {
+  return await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(wizeDeskAdvancedAccessLabel),
+          content: Text(_label(
+            'Com a autorização dos dois lados, esta sessão poderá reiniciar o computador remoto, bloquear a entrada do Host e ativar o modo de privacidade.',
+            'When both sides agree, this session can restart the remote computer, block host input, and enable privacy mode.',
+          )),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(translate('Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: Text(translate('Enable')),
+            ),
+          ],
+        ),
+      ) ??
+      false;
 }
 
-class _WizeDeskPointerStyleState extends State<WizeDeskPointerStyle> {
-  static const _key = 'wizedesk-pointer-style';
-  late int _style;
+class _PointerShape {
+  const _PointerShape(this.id, this.outline, this.details);
 
-  @override
-  void initState() {
-    super.initState();
-    final saved = int.tryParse(bind.mainGetLocalOption(key: _key)) ?? 0;
-    _style = saved >= 0 && saved < 5 ? saved : 0;
+  final int id;
+  final Path outline;
+  final List<Path> details;
+
+  String get name => switch (id) {
+        3 => _label('Arredondada', 'Rounded'),
+        2 => _label('Mão', 'Hand'),
+        4 => _label('Angular', 'Angular'),
+        _ => _label('Clássica', 'Classic'),
+      };
+
+  static Path pathFrom(List<dynamic> commands, {bool closed = false}) {
+    final path = Path();
+    for (final (index, command) in commands.indexed) {
+      final coordinates = (command as List<dynamic>)
+          .map((value) => (value as num).toDouble())
+          .toList();
+      switch (coordinates.length) {
+        case 2:
+          if (index == 0) {
+            path.moveTo(coordinates[0], coordinates[1]);
+          } else {
+            path.lineTo(coordinates[0], coordinates[1]);
+          }
+        case 6:
+          path.cubicTo(coordinates[0], coordinates[1], coordinates[2],
+              coordinates[3], coordinates[4], coordinates[5]);
+      }
+    }
+    if (closed) path.close();
+    return path;
   }
+
+  factory _PointerShape.fromJson(Map<String, dynamic> json) {
+    return _PointerShape(
+      json['id'] as int,
+      pathFrom(json['outline'] as List<dynamic>, closed: true),
+      (json['details'] as List<dynamic>)
+          .map((path) => pathFrom(path as List<dynamic>))
+          .toList(),
+    );
+  }
+}
+
+final _pointerShapes = _loadPointerShapes();
+
+List<_PointerShape> _loadPointerShapes() {
+  final raw = bind.mainGetCommonSync(key: 'wizedesk-pointer-shapes');
+  if (raw.isEmpty) return const [];
+  return (jsonDecode(raw) as List<dynamic>)
+      .map((shape) => _PointerShape.fromJson(shape as Map<String, dynamic>))
+      .toList();
+}
+
+const _pointerCyan = Color(0xff00d9ff);
+const _pointerShapeKey = 'wizedesk-pointer-style';
+const _pointerGradientKey = 'wizedesk-pointer-gradient';
+
+class _PointerPreference {
+  const _PointerPreference(this.shape, this.start, this.end);
+
+  final _PointerShape shape;
+  final Color start;
+  final Color end;
+
+  factory _PointerPreference.load() {
+    final id = int.tryParse(bind.mainGetLocalOption(key: _pointerShapeKey));
+    final shape = _pointerShapes.firstWhere((shape) => shape.id == id,
+        orElse: () => _pointerShapes.first);
+    final colors = bind.mainGetLocalOption(key: _pointerGradientKey).split(':');
+    Color parse(int index) {
+      final value =
+          index < colors.length ? int.tryParse(colors[index], radix: 16) : null;
+      return value == null ? _pointerCyan : Color(value | 0xff000000);
+    }
+
+    return _PointerPreference(shape, parse(0), parse(1));
+  }
+}
+
+final _pointerPreference = ValueNotifier(_PointerPreference.load());
+
+class WizeDeskPointerStyle extends StatelessWidget {
+  const WizeDeskPointerStyle({super.key, this.toolbarColor});
+
+  final Color? toolbarColor;
 
   @override
   Widget build(BuildContext context) {
-    final styles = [
-      (Icons.arrow_outward, _label('Clássica', 'Classic')),
-      (Icons.architecture, 'Pixel'),
-      (Icons.touch_app_outlined, _label('Mão', 'Hand')),
-      (Icons.navigation_outlined, _label('Triângulo', 'Triangle')),
-      (Icons.near_me_outlined, 'Diagonal'),
-    ];
-    return PopupMenuButton<int>(
-      tooltip: _label('Estilo do ponteiro', 'Pointer style'),
-      initialValue: _style,
-      onSelected: (index) async {
-        await bind.mainSetLocalOption(key: _key, value: '$index');
-        if (mounted) setState(() => _style = index);
-      },
-      itemBuilder: (context) => [
-        for (var index = 0; index < styles.length; index++)
-          CheckedPopupMenuItem<int>(
-            value: index,
-            checked: index == _style,
-            child: Text(styles[index].$2),
+    if (_pointerShapes.isEmpty) return const SizedBox.shrink();
+    final title = _label('Estilo do ponteiro', 'Pointer style');
+    return ValueListenableBuilder(
+      valueListenable: _pointerPreference,
+      builder: (context, current, _) => PopupMenuButton<int>(
+        tooltip: title,
+        initialValue: current.shape.id,
+        onSelected: (id) async {
+          if (id == -1) {
+            await _editGradient(context, current);
+            return;
+          }
+          await bind.mainSetLocalOption(key: _pointerShapeKey, value: '$id');
+          _pointerPreference.value = _PointerPreference.load();
+        },
+        itemBuilder: (context) => [
+          for (final shape in _pointerShapes)
+            CheckedPopupMenuItem<int>(
+              value: shape.id,
+              checked: shape.id == current.shape.id,
+              child: Row(
+                children: [
+                  _PointerPreview(shape, current.start, current.end),
+                  const SizedBox(width: 8),
+                  Text(shape.name),
+                ],
+              ),
+            ),
+          const PopupMenuDivider(),
+          PopupMenuItem<int>(
+            value: -1,
+            child: Text(_label('Cores do degradê', 'Gradient colors')),
           ),
-      ],
-      child: ListTile(
-        dense: true,
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(styles[_style].$1, color: const Color(0xff00d9ff)),
-        title: Text(_label('Estilo do ponteiro', 'Pointer style')),
-        subtitle: Text(styles[_style].$2),
-        trailing: const Icon(Icons.arrow_drop_down),
+        ],
+        child: toolbarColor == null
+            ? ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading:
+                    _PointerPreview(current.shape, current.start, current.end),
+                title: Text(title),
+                subtitle: Text(current.shape.name),
+                trailing: const Icon(Icons.arrow_drop_down),
+              )
+            : Ink(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: toolbarColor,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Center(
+                  child: _PointerPreview(
+                      current.shape, current.start, current.end),
+                ),
+              ),
       ),
     );
   }
+
+  Future<void> _editGradient(
+      BuildContext context, _PointerPreference current) async {
+    var start = current.start;
+    var end = current.end;
+    final saved = await showDialog<(Color, Color)>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) {
+          Future<void> pick(bool first) async {
+            final color = await showColorPickerDialog(
+              context,
+              first ? start : end,
+              pickersEnabled: const {ColorPickerType.wheel: true},
+              showColorCode: true,
+            );
+            if (!context.mounted) return;
+            setState(() {
+              if (first) {
+                start = color;
+              } else {
+                end = color;
+              }
+            });
+          }
+
+          return AlertDialog(
+            title: Text(_label('Cores do degradê', 'Gradient colors')),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _PointerPreview(current.shape, start, end, size: 70),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton.icon(
+                      onPressed: () => pick(true),
+                      icon: Icon(Icons.circle, color: start),
+                      label: Text(_label('Início', 'Start')),
+                    ),
+                    TextButton.icon(
+                      onPressed: () => pick(false),
+                      icon: Icon(Icons.circle, color: end),
+                      label: Text(_label('Fim', 'End')),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => setState(() {
+                  start = _pointerCyan;
+                  end = _pointerCyan;
+                }),
+                child: Text(_label('Restaurar ciano', 'Reset to cyan')),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: Text(translate('Cancel')),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(context).pop((start, end)),
+                child: Text(translate('OK')),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (saved == null) return;
+    await bind.mainSetLocalOption(
+        key: _pointerGradientKey,
+        value:
+            '${saved.$1.value.toRadixString(16)}:${saved.$2.value.toRadixString(16)}');
+    _pointerPreference.value = _PointerPreference.load();
+  }
+}
+
+class _PointerPreview extends StatelessWidget {
+  const _PointerPreview(this.shape, this.start, this.end, {this.size = 22});
+
+  final _PointerShape shape;
+  final Color start;
+  final Color end;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(
+      size: Size.square(size), painter: _PointerPainter(shape, start, end));
+}
+
+class _PointerPainter extends CustomPainter {
+  const _PointerPainter(this.shape, this.start, this.end);
+  final _PointerShape shape;
+  final Color start;
+  final Color end;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = shape.outline.getBounds();
+    final scale =
+        (size.shortestSide - 3) / math.max(bounds.width, bounds.height);
+    canvas.save();
+    canvas.translate(size.width / 2 - bounds.center.dx * scale,
+        size.height / 2 - bounds.center.dy * scale);
+    canvas.scale(scale);
+    canvas.drawPath(
+        shape.outline,
+        Paint()
+          ..shader = ui.Gradient.linear(
+              bounds.topLeft, bounds.bottomRight, [start, end]));
+    final stroke = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..strokeJoin = shape.id == 4 ? StrokeJoin.miter : StrokeJoin.round;
+    canvas.drawPath(shape.outline, stroke);
+    for (final detail in shape.details) {
+      canvas.drawPath(detail, stroke);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_PointerPainter oldDelegate) =>
+      shape != oldDelegate.shape ||
+      start != oldDelegate.start ||
+      end != oldDelegate.end;
 }

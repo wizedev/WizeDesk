@@ -632,6 +632,18 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn set_option(&self, k: String, mut v: String) {
+        #[cfg(feature = "flutter")]
+        if k == "wizedesk-session-advanced-access" && self.is_default() {
+            let Ok(enabled) = v.parse::<bool>() else {
+                return;
+            };
+            let mut misc = Misc::new();
+            misc.set_wizedesk_advanced_access_request(enabled);
+            let mut msg = Message::new();
+            msg.set_misc(misc);
+            self.send(Data::Message(msg));
+            return;
+        }
         #[cfg(all(windows, feature = "flutter"))]
         if k == "wizedesk-session-show-remote-cursor" && self.is_default() {
             use hbb_common::message_proto::option_message::BoolOption;

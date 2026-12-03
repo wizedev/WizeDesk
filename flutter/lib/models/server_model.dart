@@ -551,16 +551,25 @@ class ServerModel with ChangeNotifier {
         } else {
           if (_clients[index].authorized) {
             _clients[index].privacyMode = client.privacyMode;
+            _clients[index].advancedAccess.value = client.advancedAccess.value;
+            _clients[index].advancedAccessRequested.value =
+                client.advancedAccessRequested.value;
             notifyListeners();
             return;
           }
           _clients[index].authorized = true;
           _clients[index].privacyMode = client.privacyMode;
+          _clients[index].advancedAccess.value = client.advancedAccess.value;
+          _clients[index].advancedAccessRequested.value =
+              client.advancedAccessRequested.value;
         }
       } else {
         final index = _clients.indexWhere((c) => c.id == client.id);
         if (index >= 0) {
           _clients[index].privacyMode = client.privacyMode;
+          _clients[index].advancedAccess.value = client.advancedAccess.value;
+          _clients[index].advancedAccessRequested.value =
+              client.advancedAccessRequested.value;
           notifyListeners();
           return;
         }
@@ -828,6 +837,8 @@ class Client {
   bool recording = false;
   bool blockInput = false;
   bool privacyMode = false;
+  final advancedAccess = false.obs;
+  final advancedAccessRequested = false.obs;
   bool disconnected = false;
   bool fromSwitch = false;
   bool inVoiceCall = false;
@@ -857,6 +868,8 @@ class Client {
     recording = json['recording'];
     blockInput = json['block_input'];
     privacyMode = json['privacy_mode'] ?? privacyMode;
+    advancedAccess.value = json['advanced_access'] == true;
+    advancedAccessRequested.value = json['advanced_access_requested'] == true;
     disconnected = json['disconnected'];
     fromSwitch = json['from_switch'];
     inVoiceCall = json['in_voice_call'];
@@ -882,6 +895,8 @@ class Client {
     data['recording'] = recording;
     data['block_input'] = blockInput;
     data['privacy_mode'] = privacyMode;
+    data['advanced_access'] = advancedAccess.value;
+    data['advanced_access_requested'] = advancedAccessRequested.value;
     data['disconnected'] = disconnected;
     data['from_switch'] = fromSwitch;
     data['in_voice_call'] = inVoiceCall;

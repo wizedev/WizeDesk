@@ -874,6 +874,7 @@ impl InvokeUiSession for FlutterHandler {
         for ref f in pi.features.iter() {
             features.insert("privacy_mode", f.privacy_mode);
             features.insert("remote_pointer", f.remote_pointer);
+            features.insert("wizedesk_advanced_access", f.wizedesk_advanced_access);
         }
         // compatible with 1.1.9
         if get_version_number(&pi.version) < get_version_number("1.2.0") {
@@ -1910,12 +1911,24 @@ pub fn session_send_remote_pointer(
     visible: bool,
 ) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        let gradient = hbb_common::config::LocalConfig::get_option("wizedesk-pointer-gradient");
+        let (gradient_start, gradient_end) = gradient
+            .split_once(':')
+            .map(|(start, end)| {
+                (
+                    u32::from_str_radix(start, 16).unwrap_or_default(),
+                    u32::from_str_radix(end, 16).unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
         let mut misc = Misc::new();
         misc.set_remote_pointer(RemotePointer {
             normalized_x,
             normalized_y,
             display,
             visible,
+            gradient_start,
+            gradient_end,
             style: hbb_common::config::LocalConfig::get_option("wizedesk-pointer-style")
                 .parse()
                 .unwrap_or_default(),

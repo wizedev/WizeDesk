@@ -26,7 +26,7 @@ use winapi::{
     },
 };
 
-pub const VERSION: &str = "0.5.2";
+pub const VERSION: &str = "5.0.3";
 const KEY: Option<&str> = option_env!("WIZEDESK_UPDATE_PUBLIC_KEY");
 const INVITE_OPTION: &str = "wizedesk-update-invite";
 const LAUNCHER_ENV: &str = "WIZEDESK_PORTABLE_EXE";

@@ -14,28 +14,56 @@ use tao::{
     platform::windows::WindowBuilderExtWindows,
     window::WindowBuilder,
 };
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, GradientStop, LineJoin, LinearGradient, Paint, Path, PathBuilder, Point,
+    SpreadMode, Stroke, Transform,
+};
 
 mod layered;
 use layered::LayeredSurface;
 
-fn cursor_outline(style: u32) -> &'static [(f32, f32)] {
-    match style {
-        1 => &[
-            (0., 0.), (2., 0.), (2., 2.), (4., 2.), (4., 4.), (6., 4.),
-            (6., 6.), (8., 6.), (8., 8.), (10., 8.), (10., 10.), (13., 10.),
-            (13., 12.), (8., 12.), (8., 15.), (10., 15.), (10., 18.),
-            (7., 18.), (7., 16.), (5., 16.), (5., 13.), (3., 13.), (3., 16.), (0., 16.),
-        ],
-        2 => &[
-            (0., 0.), (2., 0.), (3., 1.), (3., 8.), (5., 7.), (7., 8.),
-            (9., 8.), (10., 10.), (12., 10.), (13., 12.), (13., 16.), (10., 21.),
-            (2., 21.), (0., 17.), (-4., 13.), (-4., 11.), (-2., 10.), (0., 12.),
-        ],
-        3 => &[(0., 0.), (17., 9.), (8., 12.), (4., 21.)],
-        4 => &[(0., 0.), (18., 8.), (12., 10.), (16., 15.), (13., 18.), (8., 13.), (6., 19.)],
-        _ => &[(0., 0.), (0., 16.), (4., 13.), (7., 20.), (9., 19.), (6., 12.), (11., 12.)],
+#[derive(serde_derive::Deserialize)]
+struct CursorShape {
+    id: u32,
+    outline: Vec<Vec<f32>>,
+    details: Vec<Vec<Vec<f32>>>,
+}
+
+fn cursor_shapes() -> &'static [CursorShape] {
+    static SHAPES: std::sync::OnceLock<Vec<CursorShape>> = std::sync::OnceLock::new();
+    SHAPES.get_or_init(|| match serde_json::from_str(super::POINTER_SHAPES) {
+        Ok(shapes) => shapes,
+        Err(err) => {
+            log::error!("Invalid WizeDesk pointer geometry: {err}");
+            Vec::new()
+        }
+    })
+}
+
+fn cursor_path(commands: &[Vec<f32>], closed: bool, x: f32, y: f32, size: f32) -> Option<Path> {
+    let mut path = PathBuilder::new();
+    let px = |dx| x + size * dx;
+    let py = |dy| y + size * dy;
+    for (index, command) in commands.iter().enumerate() {
+        match command.as_slice() {
+            &[dx, dy] if index == 0 => path.move_to(px(dx), py(dy)),
+            &[dx, dy] => path.line_to(px(dx), py(dy)),
+            &[x1, y1, x2, y2, dx, dy] => {
+                path.cubic_to(px(x1), py(y1), px(x2), py(y2), px(dx), py(dy))
+            }
+            _ => return None,
+        }
     }
+    if closed {
+        path.close();
+    }
+    path.finish()
+}
+
+fn surface_color(argb: u32) -> Color {
+    // The Windows layered surface stores BGRA.
+    let (red, green, blue, alpha) = super::argb_to_rgba(argb);
+    Color::from_rgba8(blue, green, red, alpha)
 }
 
 pub(super) fn create_event_loop() -> ResultType<()> {
@@ -137,22 +165,37 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                     let (x, y) = (cursor.x, cursor.y);
                     let size = 1.5f32 * cursor.scale;
 
-                    let mut pb = PathBuilder::new();
-                    pb.move_to(x, y);
-                    for &(dx, dy) in cursor_outline(cursor.style).iter().skip(1) {
-                        pb.line_to(x + dx * size, y + dy * size);
-                    }
-                    pb.close();
-
-                    if let Some(path) = pb.finish() {
-                        let rgba = super::argb_to_rgba(cursor.argb);
+                    let shapes = cursor_shapes();
+                    let Some(shape) = shapes
+                        .iter()
+                        .find(|shape| shape.id == cursor.style)
+                        .or_else(|| shapes.first())
+                    else {
+                        continue;
+                    };
+                    if let Some(path) = cursor_path(&shape.outline, true, x, y, size) {
                         let mut arrow_paint = Paint::default();
-                        // Note: The real color is bgra here.
-                        arrow_paint.set_color_rgba8(rgba.2, rgba.1, rgba.0, rgba.3);
+                        arrow_paint.set_color(surface_color(cursor.argb));
                         arrow_paint.anti_alias = true;
+                        let mut fill = arrow_paint.clone();
+                        if cursor.gradient_end != 0 {
+                            let bounds = path.bounds();
+                            if let Some(shader) = LinearGradient::new(
+                                Point::from_xy(bounds.left(), bounds.top()),
+                                Point::from_xy(bounds.right(), bounds.bottom()),
+                                vec![
+                                    GradientStop::new(0.0, surface_color(cursor.argb)),
+                                    GradientStop::new(1.0, surface_color(cursor.gradient_end)),
+                                ],
+                                SpreadMode::Pad,
+                                Transform::identity(),
+                            ) {
+                                fill.shader = shader;
+                            }
+                        }
                         pixmap.fill_path(
                             &path,
-                            &arrow_paint,
+                            &fill,
                             FillRule::Winding,
                             Transform::identity(),
                             None,
@@ -163,6 +206,9 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                         black_paint.anti_alias = true;
                         let mut stroke = Stroke::default();
                         stroke.width = cursor.scale;
+                        if shape.id != 4 {
+                            stroke.line_join = LineJoin::Round;
+                        }
                         pixmap.stroke_path(
                             &path,
                             &black_paint,
@@ -170,6 +216,17 @@ pub(super) fn create_event_loop() -> ResultType<()> {
                             Transform::identity(),
                             None,
                         );
+                        for detail in &shape.details {
+                            if let Some(detail) = cursor_path(detail, false, x, y, size) {
+                                pixmap.stroke_path(
+                                    &detail,
+                                    &black_paint,
+                                    &stroke,
+                                    Transform::identity(),
+                                    None,
+                                );
+                            }
+                        }
 
                         face.as_ref().map(|face| {
                             draw_text(

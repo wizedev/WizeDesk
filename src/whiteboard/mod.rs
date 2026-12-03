@@ -22,6 +22,8 @@ pub use linux::is_supported;
 pub use client::*;
 pub use server::*;
 
+pub const POINTER_SHAPES: &str = include_str!("pointer_shapes.json");
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(tag = "t", content = "c")]
 pub enum CustomEvent {
@@ -44,6 +46,8 @@ pub struct Cursor {
     pub immediate: bool,
     #[serde(default)]
     pub style: u32,
+    #[serde(default)]
+    pub gradient_end: u32,
 }
 
 fn default_cursor_scale() -> f32 {

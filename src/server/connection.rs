@@ -244,6 +244,20 @@ impl TerminalUserToken {
         }
     }
 }
+#[derive(Default)]
+struct AdvancedAccess {
+    host: bool,
+    viewer: bool,
+    blocking_input: bool,
+    published: bool,
+}
+
+impl AdvancedAccess {
+    fn allows(&self, authenticated_remote: bool, keyboard_allowed: bool) -> bool {
+        self.host && self.viewer && authenticated_remote && keyboard_allowed
+    }
+}
+
 pub struct Connection {
     inner: ConnInner,
     display_idx: usize,
@@ -269,6 +283,7 @@ pub struct Connection {
     restart: bool,
     recording: bool,
     block_input: bool,
+    advanced_access: AdvancedAccess,
     privacy_mode: bool,
     control_permissions: Option<ControlPermissions>,
     last_test_delay: Option<Instant>,
@@ -482,6 +497,7 @@ impl Connection {
             restart: Self::permission(keys::OPTION_ENABLE_REMOTE_RESTART, &control_permissions),
             recording: Self::permission(keys::OPTION_ENABLE_RECORD_SESSION, &control_permissions),
             block_input: Self::permission(keys::OPTION_ENABLE_BLOCK_INPUT, &control_permissions),
+            advanced_access: AdvancedAccess::default(),
             privacy_mode: Self::permission(keys::OPTION_ENABLE_PRIVACY_MODE, &control_permissions),
             control_permissions,
             last_test_delay: None,
@@ -669,6 +685,7 @@ impl Connection {
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
                                 conn.send_permission(Permission::Keyboard, enabled).await;
+                                conn.sync_advanced_access().await;
                                 if let Some(s) = conn.server.upgrade() {
                                     s.write().unwrap().subscribe(
                                         super::clipboard_service::NAME,
@@ -683,6 +700,9 @@ impl Connection {
                                         NAME_CURSOR,
                                         conn.inner.clone(), enabled || conn.show_remote_cursor);
                                 }
+                            } else if &name == "advanced_access" && conn.is_remote() {
+                                conn.advanced_access.host = enabled;
+                                conn.sync_advanced_access().await;
                             } else if &name == "clipboard" {
                                 conn.clipboard = enabled;
                                 conn.send_permission(Permission::Clipboard, enabled).await;
@@ -733,6 +753,9 @@ impl Connection {
                             } else if &name == "block_input" {
                                 conn.block_input = enabled;
                                 conn.send_permission(Permission::BlockInput, enabled).await;
+                                if !enabled {
+                                    conn.release_advanced_input_block();
+                                }
                             } else if &name == "privacy_mode" {
                                 // Keep permission state and runtime state consistent:
                                 // when revoking the permission, try to leave privacy mode first.
@@ -1910,6 +1933,10 @@ impl Connection {
         pi.sas_enabled = sas_enabled;
         pi.features = Some(Features {
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
+            wizedesk_advanced_access: cfg!(all(
+                feature = "flutter",
+                not(any(target_os = "android", target_os = "ios"))
+            )) && self.is_remote(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal,
             remote_pointer: {
@@ -2156,6 +2183,36 @@ impl Connection {
         self.keyboard && !self.disable_keyboard
     }
 
+    fn has_advanced_access(&self) -> bool {
+        self.advanced_access
+            .allows(self.is_authed_remote_conn(), self.peer_keyboard_enabled())
+    }
+
+    fn release_advanced_input_block(&mut self) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.advanced_access.blocking_input && self.tx_input.send(MessageInput::BlockOff).is_ok() {
+            self.advanced_access.blocking_input = false;
+        }
+    }
+
+    async fn sync_advanced_access(&mut self) {
+        if !self.is_authed_remote_conn() {
+            return;
+        }
+        let allowed = self.has_advanced_access();
+        if !allowed {
+            self.release_advanced_input_block();
+            if privacy_mode::get_privacy_mode_conn_id() == Some(self.inner.id()) {
+                self.turn_off_privacy(privacy_mode::get_cur_impl_key().unwrap_or_default())
+                    .await;
+            }
+        }
+        if self.advanced_access.published != allowed {
+            self.advanced_access.published = allowed;
+            self.send_permission(Permission::WizeDeskAdvancedAccess, allowed).await;
+        }
+    }
+
     fn clipboard_enabled(&self) -> bool {
         self.clipboard && !self.disable_clipboard
     }
@@ -2325,12 +2382,21 @@ impl Connection {
             whiteboard::CustomEvent::Cursor(whiteboard::Cursor {
                 x,
                 y,
-                argb: 0xff00_d9ff,
+                argb: if pointer.gradient_start == 0 {
+                    0xff00_d9ff
+                } else {
+                    pointer.gradient_start | 0xff00_0000
+                },
                 btns: 0,
                 text: self.lr.my_name.clone(),
                 scale: (display.height as f32 / 1080.0).clamp(0.75, 2.0),
                 immediate: true,
                 style: pointer.style,
+                gradient_end: if pointer.gradient_end == 0 {
+                    0
+                } else {
+                    pointer.gradient_end | 0xff00_0000
+                },
             }),
         );
     }
@@ -3704,7 +3770,7 @@ impl Connection {
                     }
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                        if self.restart {
+                        if self.restart && self.has_advanced_access() {
                             // force_reboot, not work on linux vm and macos 14
                             #[cfg(any(target_os = "linux", target_os = "windows"))]
                             match system_shutdown::force_reboot() {
@@ -3716,6 +3782,16 @@ impl Connection {
                                 Ok(_) => log::info!("Restart by the peer"),
                                 Err(e) => log::error!("Failed to restart: {}", e),
                             }
+                        }
+                    }
+                    Some(misc::Union::WizedeskAdvancedAccessRequest(requested)) => {
+                        if self.is_authed_remote_conn() {
+                            self.advanced_access.viewer = requested;
+                            self.send_to_cm(ipc::Data::SwitchPermission {
+                                name: "advanced_access_requested".to_owned(),
+                                enabled: requested,
+                            });
+                            self.sync_advanced_access().await;
                         }
                     }
                     #[cfg(windows)]
@@ -4807,6 +4883,7 @@ impl Connection {
                         self.peer_keyboard_enabled() || self.show_remote_cursor,
                     );
                 }
+                self.sync_advanced_access().await;
             }
         }
         // For compatibility with old versions ( < 1.2.4 ).
@@ -4828,13 +4905,12 @@ impl Connection {
             }
         }
         if let Ok(q) = o.block_input.enum_value() {
-            if self.keyboard && self.block_input {
+            if q == BoolOption::No && self.advanced_access.blocking_input {
+                self.release_advanced_input_block();
+            } else if self.has_advanced_access() && self.block_input {
                 match q {
                     BoolOption::Yes => {
-                        self.tx_input.send(MessageInput::BlockOn).ok();
-                    }
-                    BoolOption::No => {
-                        self.tx_input.send(MessageInput::BlockOff).ok();
+                        self.advanced_access.blocking_input = self.tx_input.send(MessageInput::BlockOn).is_ok();
                     }
                     _ => {}
                 }
@@ -4904,7 +4980,7 @@ impl Connection {
     }
 
     async fn turn_on_privacy(&mut self, impl_key: String) {
-        if !self.is_authed_remote_conn() || !self.privacy_mode {
+        if !self.has_advanced_access() || !self.privacy_mode {
             let msg_out = crate::common::make_privacy_mode_msg(
                 back_notification::PrivacyModeState::PrvOnFailedDenied,
                 impl_key,
@@ -6912,6 +6988,26 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 mod test {
     #[allow(unused)]
     use super::*;
+
+    #[test]
+    fn advanced_access_requires_both_consents_and_authenticated_control() {
+        let mut access = AdvancedAccess::default();
+        for host in [false, true] {
+            for viewer in [false, true] {
+                access.host = host;
+                access.viewer = viewer;
+                for authenticated in [false, true] {
+                    for keyboard in [false, true] {
+                        assert_eq!(
+                            access.allows(authenticated, keyboard),
+                            host && viewer && authenticated && keyboard
+                        );
+                    }
+                }
+            }
+        }
+        assert!(!AdvancedAccess::default().allows(true, true));
+    }
 
     #[cfg(feature = "flutter")]
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

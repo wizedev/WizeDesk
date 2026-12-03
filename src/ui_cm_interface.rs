@@ -144,6 +144,8 @@ pub struct Client {
     pub recording: bool,
     pub block_input: bool,
     pub privacy_mode: bool,
+    pub advanced_access: bool,
+    pub advanced_access_requested: bool,
     pub from_switch: bool,
     pub in_voice_call: bool,
     pub incoming_voice_call: bool,
@@ -235,6 +237,11 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
         from_switch: bool,
         #[cfg(not(any(target_os = "ios")))] tx: mpsc::UnboundedSender<Data>,
     ) {
+        let mut clients = CLIENTS.write().unwrap();
+        let (advanced_access, advanced_access_requested) = clients
+            .get(&id)
+            .map(|client| (client.advanced_access, client.advanced_access_requested))
+            .unwrap_or_default();
         let client = Client {
             id,
             authorized,
@@ -254,17 +261,17 @@ impl<T: InvokeUiCM> ConnectionManager<T> {
             recording,
             block_input,
             privacy_mode,
+            advanced_access,
+            advanced_access_requested,
             from_switch,
             #[cfg(not(any(target_os = "ios")))]
             tx,
             in_voice_call: false,
             incoming_voice_call: false,
         };
-        CLIENTS
-            .write()
-            .unwrap()
-            .retain(|_, c| !(c.disconnected && c.peer_id == client.peer_id));
-        CLIENTS.write().unwrap().insert(id, client.clone());
+        clients.retain(|_, c| !(c.disconnected && c.peer_id == client.peer_id));
+        clients.insert(id, client.clone());
+        drop(clients);
         self.ui_handler.add_connection(&client);
     }
 
@@ -402,7 +409,7 @@ pub fn switch_permission(id: i32, name: String, enabled: bool) {
     if !option2bool(
         OPTION_ENABLE_PERM_CHANGE_IN_ACCEPT_WINDOW,
         &crate::get_builtin_option(OPTION_ENABLE_PERM_CHANGE_IN_ACCEPT_WINDOW),
-    ) && !is_keyboard_permission
+    ) && !is_keyboard_permission && !(name == "advanced_access" && !enabled)
     {
         log::info!(
             "blocked cm switch_permission by policy, conn_id={}, permission={}, enabled={}",
@@ -412,9 +419,15 @@ pub fn switch_permission(id: i32, name: String, enabled: bool) {
         );
         return;
     }
-    if let Some(client) = CLIENTS.read().unwrap().get(&id) {
-        allow_err!(client.tx.send(Data::SwitchPermission { name, enabled }));
-    };
+    if let Some(client) = CLIENTS.write().unwrap().get_mut(&id) {
+        if name == "advanced_access" {
+            if client.tx.send(Data::SwitchPermission { name, enabled }).is_ok() {
+                client.advanced_access = enabled;
+            }
+        } else {
+            allow_err!(client.tx.send(Data::SwitchPermission { name, enabled }));
+        }
+    }
 }
 
 #[inline]
@@ -578,11 +591,15 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     // Other CM permission toggles are updated optimistically by the UI itself.
                                     // The backend currently sends SwitchPermission back to CM only when
                                     // privacy-mode turn-off fails and the UI state must be restored.
-                                    if name == "privacy_mode" {
+                                    if name == "privacy_mode" || name == "advanced_access_requested" {
                                         let client = {
                                             let mut clients = CLIENTS.write().unwrap();
                                             clients.get_mut(&self.conn_id).map(|c| {
-                                                c.privacy_mode = enabled;
+                                                if name == "privacy_mode" {
+                                                    c.privacy_mode = enabled;
+                                                } else {
+                                                    c.advanced_access_requested = enabled;
+                                                }
                                                 c.clone()
                                             })
                                         };

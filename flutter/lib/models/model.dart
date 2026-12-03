@@ -130,6 +130,7 @@ class FfiModel with ChangeNotifier {
   bool _showMyCursor = false;
   bool _localInputBlocked = false;
   bool _waitingForInitialControl = false;
+  bool _advancedAccessRequested = false;
   int _controlGrantEpoch = 0;
   RemoteInteractionMode _interactionMode = RemoteInteractionMode.control;
   WeakReference<FFI> parent;
@@ -151,6 +152,23 @@ class FfiModel with ChangeNotifier {
       _pi.tryGetDisplayIfNotAllDisplay()?.isOriginalResolution ?? false;
 
   Map<String, bool> get permissions => _permissions;
+  bool get advancedAccessRequested => _advancedAccessRequested;
+  bool get advancedAccessEnabled =>
+      _advancedAccessRequested &&
+      _permissions['wizedesk_advanced_access'] == true;
+
+  Future<void> setAdvancedAccessRequested(bool enabled) async {
+    if (!pi.features.advancedAccess ||
+        parent.target?.connType != ConnType.defaultConn) return;
+    _advancedAccessRequested = enabled;
+    if (!enabled) _permissions.remove('wizedesk_advanced_access');
+    notifyListeners();
+    await bind.sessionPeerOption(
+        sessionId: sessionId,
+        name: 'wizedesk-session-advanced-access',
+        value: enabled.toString());
+  }
+
   setPermissions(Map<String, bool> permissions) {
     _permissions.clear();
     _permissions.addAll(permissions);
@@ -233,6 +251,11 @@ class FfiModel with ChangeNotifier {
       if (k == 'name' || k.isEmpty) return;
       _permissions[k] = v == true || v == 'true';
     });
+    if ((isDesktop || isWebDesktop) &&
+        evt.containsKey('wizedesk_advanced_access') &&
+        !advancedAccessEnabled) {
+      BlockInputState.find(id).value = false;
+    }
     // Only inited at remote page
     final isRemoteDesktop = parent.target?.connType == ConnType.defaultConn;
     final keyboardUpdated = evt.containsKey('keyboard');
@@ -338,6 +361,7 @@ class FfiModel with ChangeNotifier {
     _controlGrantEpoch++;
     _inputBlocked = false;
     _permissions.clear();
+    _advancedAccessRequested = false;
     _waitingForInitialControl = _startsWithoutControl;
     _viewOnly = _waitingForInitialControl;
     _interactionMode = _viewOnly
@@ -1471,6 +1495,8 @@ class FfiModel with ChangeNotifier {
       Map<String, dynamic> features = json.decode(evt['features']);
       _pi.features.privacyMode = features['privacy_mode'] == true;
       _pi.features.remotePointer = features['remote_pointer'] == true;
+      _pi.features.advancedAccess =
+          features['wizedesk_advanced_access'] == true;
       if (!isCache) {
         handleResolutions(peerId, evt["resolutions"]);
       }
@@ -4246,6 +4272,7 @@ class Resolution {
 class Features {
   bool privacyMode = false;
   bool remotePointer = false;
+  bool advancedAccess = false;
 }
 
 const kInvalidDisplayIndex = -1;

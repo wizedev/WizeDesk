@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
+import 'package:flutter_hbb/desktop/widgets/wizedesk_controls.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -844,6 +845,14 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     // Do not show keyboard for camera connection type.
     if (widget.ffi.connType == ConnType.defaultConn) {
       toolbarItems.add(_LocalInputBlockButton(ffi: widget.ffi, id: widget.id));
+      if (isWindows && pi.features.remotePointer) {
+        toolbarItems.add(const WizeDeskPointerStyle(
+          toolbarColor: _ToolbarTheme.blueColor,
+        ).marginSymmetric(
+            horizontal: _ToolbarTheme.buttonHMargin,
+            vertical: _ToolbarTheme.buttonVMargin));
+      }
+      toolbarItems.add(_AdvancedAccessMenu(ffi: widget.ffi, id: widget.id));
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
     }
     toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
@@ -1754,35 +1763,6 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         Divider(),
         toggles(),
       ];
-      // privacy mode
-      final privacyModeState = PrivacyModeState.find(id);
-      if (ffi.connType == ConnType.defaultConn &&
-          (pi.features.privacyMode || privacyModeState.isNotEmpty) &&
-          (ffiModel.keyboard || privacyModeState.isNotEmpty)) {
-        final privacyModeList =
-            toolbarPrivacyMode(privacyModeState, context, id, ffi);
-        if (privacyModeList.length == 1) {
-          menuChildren.add(CkbMenuButton(
-              value: privacyModeList[0].value,
-              onChanged: privacyModeList[0].onChanged,
-              child: privacyModeList[0].child,
-              ffi: ffi));
-        } else if (privacyModeList.length > 1) {
-          menuChildren.addAll([
-            Divider(),
-            _SubmenuButton(
-                ffi: widget.ffi,
-                child: Text(translate('Privacy mode')),
-                menuChildren: privacyModeList
-                    .map((e) => CkbMenuButton(
-                        value: e.value,
-                        onChanged: e.onChanged,
-                        child: e.child,
-                        ffi: ffi))
-                    .toList()),
-          ]);
-        }
-      }
       return menuChildren;
     }
 
@@ -2532,12 +2512,7 @@ class _KeyboardMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ffiModel = Provider.of<FfiModel>(context);
-    final canRestart = ffi.connType == ConnType.defaultConn &&
-        ffiModel.permissions['restart'] != false &&
-        (pi.platform == kPeerPlatformLinux ||
-            pi.platform == kPeerPlatformWindows ||
-            pi.platform == kPeerPlatformMacOS);
-    if (!ffiModel.keyboard && !canRestart) return Offstage();
+    if (!ffiModel.keyboard) return const Offstage();
     toolbarToggles() {
       final toggles = toolbarKeyboardToggles(ffi)
           .map((e) => CkbMenuButton(
@@ -2570,15 +2545,6 @@ class _KeyboardMenu extends StatelessWidget {
               ...mouseSpeed(),
               ...mobileActions(),
             ]);
-          }
-          if (canRestart) {
-            if (children.isNotEmpty) children.add(Divider());
-            children.add(MenuButton(
-              child: Text(translate('Restart remote device')),
-              onPressed: () => showRestartRemoteDevice(
-                  pi, id, ffi.sessionId, ffi.dialogManager),
-              ffi: ffi,
-            ));
           }
           return children;
         });
@@ -2753,6 +2719,88 @@ class _KeyboardMenu extends StatelessWidget {
           onPressed: () => ffi.inputModel.onMobilePower(),
           ffi: ffi),
     ];
+  }
+}
+
+class _AdvancedAccessMenu extends StatelessWidget {
+  const _AdvancedAccessMenu({required this.ffi, required this.id});
+
+  final FFI ffi;
+  final String id;
+
+  @override
+  Widget build(BuildContext context) {
+    final model = Provider.of<FfiModel>(context);
+    if (!model.pi.features.advancedAccess) return const Offstage();
+    final enabled = model.advancedAccessEnabled;
+    return _IconSubmenuButton(
+      tooltip: wizeDeskAdvancedAccessLabel,
+      width: 140,
+      icon: SizedBox(
+        height: _ToolbarTheme.buttonSize,
+        child: Center(
+          child: Text(wizeDeskAdvancedAccessLabel,
+              style: const TextStyle(color: Colors.white)),
+        ),
+      ),
+      ffi: ffi,
+      color: enabled ? Colors.teal.shade700 : _ToolbarTheme.blueColor,
+      hoverColor: _ToolbarTheme.hoverBlueColor,
+      menuChildrenGetter: (_) => [
+        CkbMenuButton(
+          value: model.advancedAccessRequested,
+          onChanged: (value) async {
+            if (value == null) return;
+            if (value && !await confirmWizeDeskAdvancedAccess(context)) return;
+            if (context.mounted) await model.setAdvancedAccessRequested(value);
+          },
+          child: Text(wizeDeskAdvancedAccessLabel),
+          ffi: ffi,
+        ),
+        if (model.advancedAccessRequested && !enabled)
+          MenuButton(child: Text(wizeDeskAdvancedAccessPendingLabel), ffi: ffi),
+        if (enabled) ...[
+          const Divider(),
+          if (model.permissions['restart'] != false &&
+              (model.pi.platform == kPeerPlatformWindows ||
+                  model.pi.platform == kPeerPlatformLinux ||
+                  model.pi.platform == kPeerPlatformMacOS))
+            MenuButton(
+              child: Text(translate('Restart remote device')),
+              onPressed: () => showRestartRemoteDevice(
+                  model.pi, id, ffi.sessionId, ffi.dialogManager),
+              ffi: ffi,
+            ),
+          if (model.permissions['block_input'] != false &&
+              model.pi.platform == kPeerPlatformWindows)
+            Obx(() {
+              final blocked = BlockInputState.find(id);
+              return MenuButton(
+                child: Text(translate(
+                    blocked.value ? 'Unblock user input' : 'Block user input')),
+                onPressed: () {
+                  if (!model.advancedAccessEnabled) return;
+                  final turnOn = !blocked.value;
+                  bind.sessionToggleOption(
+                    sessionId: ffi.sessionId,
+                    value: turnOn ? 'block-input' : 'unblock-input',
+                  );
+                  blocked.value = turnOn;
+                },
+                ffi: ffi,
+              );
+            }),
+          if (model.pi.features.privacyMode)
+            ...toolbarPrivacyMode(PrivacyModeState.find(id), context, id, ffi)
+                .map((item) => CkbMenuButton(
+                      value: item.value,
+                      onChanged: item.onChanged,
+                      child: item.child,
+                      ffi: ffi,
+                    )),
+        ],
+      ],
+    );
   }
 }
 

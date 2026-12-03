@@ -9,9 +9,11 @@ O WizeDesk é uma versão do RustDesk com ponteiro colaborativo, ajustes de áud
 - Ponteiro colaborativo e controle remoto de mouse e teclado liberado pelo Host por sessão no Windows.
 - Menu de áudio com volume de 0% a 200% e seleção da saída local. O app tenta a saída padrão do Windows se a selecionada falhar.
 
-## Ponteiro na v0.5.2
+## Acesso avançado e ponteiro na v5.0.3
 
-Em **Estilo do ponteiro**, na tela inicial, escolha **Clássica**, **Pixel**, **Mão**, **Triângulo** ou **Diagonal**. O Host Windows com a v0.5.2 renderiza a forma escolhida por cada viewer ao clicar e segurar no modo Ponteiro. A forma clássica é usada por padrão.
+O visitante solicita **Acesso avançado** na barra superior da sessão. O Host pode autorizar no cartão da conexão antes ou depois de liberar o controle comum. Reiniciar o computador, bloquear a entrada do Host e ativar a privacidade exigem as duas autorizações, controle remoto liberado e a permissão individual correspondente. Encerrar a sessão encerra a autorização.
+
+Em **Estilo do ponteiro**, escolha **Clássica**, **Arredondada**, **Mão** ou **Angular**. O mesmo seletor está na tela inicial e ao lado do dedinho na barra da sessão. Em **Cores do degradê**, escolha as duas cores ou restaure o ciano. Use a v5.0.3 nos dois PCs para ver as formas e o degradê no Host Windows.
 
 ## Checkout novo
 

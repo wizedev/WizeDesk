@@ -2650,6 +2650,7 @@ pub fn main_get_common(key: String) -> String {
     match key.as_str() {
         "wizedesk-version" => return format!("v{}", crate::wizedesk_update::VERSION),
         "wizedesk-update-status" => return crate::wizedesk_update::status(),
+        "wizedesk-pointer-shapes" => return crate::whiteboard::POINTER_SHAPES.to_owned(),
         _ => {}
     }
     if key == "is-printer-installed" {
