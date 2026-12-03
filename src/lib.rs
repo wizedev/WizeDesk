@@ -54,6 +54,8 @@ mod whiteboard;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod updater;
+#[cfg(all(windows, feature = "flutter"))]
+mod wizedesk_update;
 
 mod ui_cm_interface;
 mod ui_interface;

@@ -2646,6 +2646,12 @@ pub fn main_get_printer_names() -> SyncReturn<String> {
 }
 
 pub fn main_get_common(key: String) -> String {
+    #[cfg(target_os = "windows")]
+    match key.as_str() {
+        "wizedesk-version" => return format!("v{}", crate::wizedesk_update::VERSION),
+        "wizedesk-update-status" => return crate::wizedesk_update::status(),
+        _ => {}
+    }
     if key == "is-printer-installed" {
         #[cfg(target_os = "windows")]
         {
@@ -2743,6 +2749,12 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
 }
 
 pub fn main_set_common(_key: String, _value: String) {
+    #[cfg(target_os = "windows")]
+    match _key.as_str() {
+        "wizedesk-check-update" => return crate::wizedesk_update::download(_value),
+        "wizedesk-restart-update" => return crate::wizedesk_update::restart(),
+        _ => {}
+    }
     #[cfg(target_os = "windows")]
     if _key == "install-printer" && crate::platform::is_win_10_or_greater() {
         std::thread::spawn(move || {
