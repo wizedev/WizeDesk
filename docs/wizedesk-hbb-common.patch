@@ -1,5 +1,5 @@
 diff --git a/protos/message.proto b/protos/message.proto
-index 8b21368..3ebd62d 100644
+index 8b21368..6a3aefa 100644
 --- a/protos/message.proto
 +++ b/protos/message.proto
 @@ -104,6 +104,7 @@ message ChatMessage { string text = 1; }
@@ -10,7 +10,7 @@ index 8b21368..3ebd62d 100644
  }
  
  message CodecAbility {
-@@ -822,6 +823,13 @@ message MessageQuery {
+@@ -822,6 +823,15 @@ message MessageQuery {
    int32 switch_display = 1;
  }
  
@@ -19,12 +19,14 @@ index 8b21368..3ebd62d 100644
 +  float normalized_y = 2;
 +  uint32 display = 3;
 +  bool visible = 4;
++  // 0: classic, 1: pixel, 2: hand, 3: triangle, 4: diagonal.
++  uint32 style = 5;
 +}
 +
  message Misc {
    oneof union {
      ChatMessage chat_message = 4;
-@@ -859,6 +867,7 @@ message Misc {
+@@ -859,6 +869,7 @@ message Misc {
      DisplayResolution change_display_resolution = 36;
      MessageQuery message_query = 37;
      int32 follow_current_display = 38;

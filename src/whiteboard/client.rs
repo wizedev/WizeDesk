@@ -136,6 +136,7 @@ pub fn update_whiteboard(k: String, e: CustomEvent) {
                     text: cursor.text.clone(),
                     scale: cursor.scale,
                     immediate: cursor.immediate,
+                    style: cursor.style,
                 });
                 tx_send_event(conn, k, click_evt);
             }

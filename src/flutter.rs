@@ -1916,6 +1916,9 @@ pub fn session_send_remote_pointer(
             normalized_y,
             display,
             visible,
+            style: hbb_common::config::LocalConfig::get_option("wizedesk-pointer-style")
+                .parse()
+                .unwrap_or_default(),
             ..Default::default()
         });
         let mut msg = Message::new();

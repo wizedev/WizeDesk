@@ -19,6 +19,25 @@ use tiny_skia::{Color, FillRule, Paint, PathBuilder, Stroke, Transform};
 mod layered;
 use layered::LayeredSurface;
 
+fn cursor_outline(style: u32) -> &'static [(f32, f32)] {
+    match style {
+        1 => &[
+            (0., 0.), (2., 0.), (2., 2.), (4., 2.), (4., 4.), (6., 4.),
+            (6., 6.), (8., 6.), (8., 8.), (10., 8.), (10., 10.), (13., 10.),
+            (13., 12.), (8., 12.), (8., 15.), (10., 15.), (10., 18.),
+            (7., 18.), (7., 16.), (5., 16.), (5., 13.), (3., 13.), (3., 16.), (0., 16.),
+        ],
+        2 => &[
+            (0., 0.), (2., 0.), (3., 1.), (3., 8.), (5., 7.), (7., 8.),
+            (9., 8.), (10., 10.), (12., 10.), (13., 12.), (13., 16.), (10., 21.),
+            (2., 21.), (0., 17.), (-4., 13.), (-4., 11.), (-2., 10.), (0., 12.),
+        ],
+        3 => &[(0., 0.), (17., 9.), (8., 12.), (4., 21.)],
+        4 => &[(0., 0.), (18., 8.), (12., 10.), (16., 15.), (13., 18.), (8., 13.), (6., 19.)],
+        _ => &[(0., 0.), (0., 16.), (4., 13.), (7., 20.), (9., 19.), (6., 12.), (11., 12.)],
+    }
+}
+
 pub(super) fn create_event_loop() -> ResultType<()> {
     let face = match create_font_face() {
         Ok(face) => Some(face),
@@ -120,12 +139,9 @@ pub(super) fn create_event_loop() -> ResultType<()> {
 
                     let mut pb = PathBuilder::new();
                     pb.move_to(x, y);
-                    pb.line_to(x, y + 16.0 * size);
-                    pb.line_to(x + 4.0 * size, y + 13.0 * size);
-                    pb.line_to(x + 7.0 * size, y + 20.0 * size);
-                    pb.line_to(x + 9.0 * size, y + 19.0 * size);
-                    pb.line_to(x + 6.0 * size, y + 12.0 * size);
-                    pb.line_to(x + 11.0 * size, y + 12.0 * size);
+                    for &(dx, dy) in cursor_outline(cursor.style).iter().skip(1) {
+                        pb.line_to(x + dx * size, y + dy * size);
+                    }
                     pb.close();
 
                     if let Some(path) = pb.finish() {

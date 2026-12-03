@@ -42,6 +42,8 @@ pub struct Cursor {
     pub scale: f32,
     #[serde(default)]
     pub immediate: bool,
+    #[serde(default)]
+    pub style: u32,
 }
 
 fn default_cursor_scale() -> f32 {

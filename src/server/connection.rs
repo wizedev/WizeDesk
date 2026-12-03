@@ -2330,6 +2330,7 @@ impl Connection {
                 text: self.lr.my_name.clone(),
                 scale: (display.height as f32 / 1080.0).clamp(0.75, 2.0),
                 immediate: true,
+                style: pointer.style,
             }),
         );
     }
