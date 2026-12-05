@@ -1,4 +1,4 @@
-use hbb_common::{bail, config::LocalConfig, log, sodiumoxide::crypto::sign, ResultType};
+use hbb_common::{bail, log, sodiumoxide::crypto::sign, ResultType};
 use reqwest::{blocking::Client, redirect::Policy, StatusCode, Url};
 use serde_derive::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,24 +11,25 @@ use std::{
     process::{self, Command},
     ptr,
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use winapi::{
     shared::winerror::ERROR_INVALID_PARAMETER,
     um::{
-        dpapi::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN},
         handleapi::CloseHandle,
         processthreadsapi::OpenProcess,
         synchapi::WaitForSingleObject,
-        winbase::{LocalFree, CREATE_NO_WINDOW, WAIT_OBJECT_0},
-        wincrypt::DATA_BLOB,
+        winbase::{CREATE_NO_WINDOW, WAIT_OBJECT_0},
         winnt::SYNCHRONIZE,
     },
 };
 
-pub const VERSION: &str = "5.0.3";
+pub const VERSION: &str = "5.0.4";
 const KEY: Option<&str> = option_env!("WIZEDESK_UPDATE_PUBLIC_KEY");
-const INVITE_OPTION: &str = "wizedesk-update-invite";
+const GITHUB_LATEST: &str = "https://api.github.com/repos/wizedev/WizeDesk/releases/latest";
+const GITHUB_DOWNLOAD: &str = "https://github.com/wizedev/WizeDesk/releases/download";
+const MANIFEST_NAME: &str = "wizedesk-update.json";
+const STARTUP_ENV: &str = "WIZEDESK_UPDATE_STARTUP";
 const LAUNCHER_ENV: &str = "WIZEDESK_PORTABLE_EXE";
 const APPLY_ARG: &str = "--wizedesk-apply-update";
 const MAX_SIZE: u64 = 250 * 1024 * 1024;
@@ -64,7 +65,7 @@ fn set_state(phase: &'static str, percent: u64) {
     *STATE.lock().unwrap() = UpdateState { phase, percent };
 }
 
-pub fn download(new_invite: String) {
+pub fn download() {
     let mut state = STATE.lock().unwrap();
     if matches!(
         state.phase,
@@ -75,7 +76,7 @@ pub fn download(new_invite: String) {
     state.phase = "checking";
     state.percent = 0;
     drop(state);
-    std::thread::spawn(move || match download_inner(new_invite) {
+    std::thread::spawn(|| match download_inner() {
         Ok(phase) => set_state(phase, if phase == "ready" { 100 } else { 0 }),
         Err(err) => {
             log::warn!("WizeDesk update check failed: {err}");
@@ -85,6 +86,12 @@ pub fn download(new_invite: String) {
 }
 
 fn version_parts(value: &str) -> Option<[u32; 3]> {
+    if !value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return None;
+    }
     let mut parts = value.split('.');
     let version = [
         parts.next()?.parse().ok()?,
@@ -132,137 +139,117 @@ fn portable_launcher() -> ResultType<PathBuf> {
     Ok(path)
 }
 
-fn protect(bytes: &[u8], encrypt: bool) -> ResultType<Vec<u8>> {
-    let mut input = DATA_BLOB {
-        cbData: bytes.len().try_into()?,
-        pbData: bytes.as_ptr() as *mut u8,
-    };
-    let mut output = DATA_BLOB {
-        cbData: 0,
-        pbData: ptr::null_mut(),
-    };
-    let ok = unsafe {
-        if encrypt {
-            CryptProtectData(
-                &mut input,
-                ptr::null(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        } else {
-            CryptUnprotectData(
-                &mut input,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            )
-        }
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error().into());
-    }
-    if output.pbData.is_null() {
-        bail!("Empty Windows credential");
-    }
-    let result = unsafe {
-        let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
-        LocalFree(output.pbData.cast());
-        bytes
-    };
-    Ok(result)
+#[derive(Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    assets: Vec<GitHubAsset>,
 }
 
-fn invite_parts(invite: &str) -> Option<(Url, String)> {
-    let mut endpoint = Url::parse(invite).ok()?;
-    let token = endpoint.fragment()?.to_owned();
-    if endpoint.scheme() != "https"
-        || endpoint.host().is_none()
-        || !endpoint.username().is_empty()
-        || endpoint.password().is_some()
-        || endpoint.path() != "/"
-        || endpoint.query().is_some()
-        || !(32..=128).contains(&token.len())
-        || !token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return None;
-    }
-    endpoint.set_fragment(None);
-    Some((endpoint, token))
+#[derive(Deserialize)]
+struct GitHubAsset {
+    name: String,
 }
 
-fn download_inner(new_invite: String) -> ResultType<&'static str> {
+impl GitHubRelease {
+    fn version(&self) -> Option<&str> {
+        let version = self
+            .tag_name
+            .strip_prefix("wizedesk-v")
+            .or_else(|| self.tag_name.strip_prefix('v'))?;
+        version_parts(version).map(|_| version)
+    }
+
+    fn executable(&self, version: &str) -> Option<&str> {
+        let versioned = format!("WizeDesk-v{version}.exe");
+        self.assets
+            .iter()
+            .find(|asset| asset.name == versioned)
+            .or_else(|| {
+                self.assets
+                    .iter()
+                    .find(|asset| asset.name == "WizeDesk.exe")
+            })
+            .map(|asset| asset.name.as_str())
+    }
+}
+
+fn github_asset_host(url: &Url) -> bool {
+    url.scheme() == "https"
+        && matches!(
+            url.host_str(),
+            Some(
+                "github.com"
+                    | "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com"
+            )
+        )
+}
+
+fn read_bounded(reader: impl Read, limit: u64) -> ResultType<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        bail!("GitHub update metadata exceeds the allowed size");
+    }
+    Ok(bytes)
+}
+
+fn download_inner() -> ResultType<&'static str> {
     if KEY.is_none() || portable_launcher().is_err() {
         return Ok("unavailable");
     }
-    let invite = if new_invite.is_empty() {
-        let encrypted = LocalConfig::get_option(INVITE_OPTION);
-        if encrypted.is_empty() {
-            return Ok("invite");
-        }
-        match hex::decode(encrypted)
-            .ok()
-            .and_then(|bytes| protect(&bytes, false).ok())
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-        {
-            Some(invite) => invite,
-            None => return Ok("invite"),
-        }
-    } else {
-        new_invite.trim().to_owned()
-    };
-    let Some((endpoint, token)) = invite_parts(&invite) else {
-        return Ok("invalid-invite");
-    };
     let client = Client::builder()
         .https_only(true)
-        .redirect(Policy::none())
+        .user_agent(format!("WizeDesk/{VERSION}"))
+        .redirect(Policy::custom(|attempt| {
+            if attempt.previous().len() < 5 && github_asset_host(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("Unexpected redirect while downloading a WizeDesk update")
+            }
+        }))
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(15))
         .build()?;
     let response = client
-        .get(endpoint.join("manifest")?)
-        .bearer_auth(&token)
+        .get(GITHUB_LATEST)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .send()?;
-    if matches!(
-        response.status(),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ) {
-        LocalConfig::set_option(INVITE_OPTION.to_owned(), String::new());
-        return Ok("denied");
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok("feed-unavailable");
     }
-    let mut bytes = Vec::new();
-    response
-        .error_for_status()?
-        .take(16_385)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > 16_384 {
-        bail!("Update manifest is too large");
-    }
-    let manifest = verified_manifest(&bytes)?;
-    if !new_invite.is_empty() {
-        LocalConfig::set_option(
-            INVITE_OPTION.to_owned(),
-            hex::encode(protect(invite.as_bytes(), true)?),
-        );
-    }
-    if version_parts(&manifest.version) <= version_parts(VERSION) {
+    let release: GitHubRelease =
+        serde_json::from_slice(&read_bounded(response.error_for_status()?, 1024 * 1024)?)?;
+    let version = release
+        .version()
+        .ok_or_else(|| hbb_common::anyhow::anyhow!("Invalid WizeDesk release tag"))?;
+    if version_parts(version) <= version_parts(VERSION) {
         return Ok("current");
     }
+    let Some(executable) = release.executable(version) else {
+        bail!("GitHub release is missing the Windows portable");
+    };
+    if !release
+        .assets
+        .iter()
+        .any(|asset| asset.name == MANIFEST_NAME)
+    {
+        bail!("GitHub release is missing the signed update manifest");
+    }
+
+    let url = |name| format!("{GITHUB_DOWNLOAD}/{}/{name}", release.tag_name);
+    let bytes = read_bounded(
+        client.get(url(MANIFEST_NAME)).send()?.error_for_status()?,
+        16_384,
+    )?;
+    let manifest = verified_manifest(&bytes)?;
+    if manifest.version != version {
+        bail!("Signed manifest version does not match the GitHub release");
+    }
+
     let dir = update_dir()?;
     fs::create_dir_all(&dir)?;
-    let mut response = client
-        .get(endpoint.join(&format!("download/{}", manifest.version))?)
-        .bearer_auth(&token)
-        .send()?
-        .error_for_status()?;
+    let mut response = client.get(url(executable)).send()?.error_for_status()?;
     let temporary = dir.join("package.part");
     let mut file = File::create(&temporary)?;
     let result = copy_verified(&mut response, &mut file, &manifest, true)
@@ -425,6 +412,57 @@ fn replace_file(target: &Path, replacement: &Path, backup: Option<&Path>) -> Res
     Ok(())
 }
 
+fn remove_update_file(path: &Path) {
+    if let Err(err) = fs::remove_file(path) {
+        if err.kind() != io::ErrorKind::NotFound {
+            log::warn!(
+                "Couldn't remove WizeDesk update file {}: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+fn startup_marker(dir: &Path, id: uuid::Uuid) -> PathBuf {
+    dir.join(format!("started-{id}"))
+}
+
+pub fn acknowledge_startup() {
+    let result = (|| -> ResultType<()> {
+        let dir = update_dir()?;
+        if let Ok(value) = std::env::var(STARTUP_ENV) {
+            std::env::remove_var(STARTUP_ENV);
+            let id = uuid::Uuid::parse_str(&value)?;
+            File::create(startup_marker(&dir, id))?;
+        } else {
+            // v5.0.3 and earlier used this location for a permanent backup.
+            remove_update_file(&dir.join("previous.exe"));
+        }
+        Ok(())
+    })();
+    if let Err(err) = result {
+        log::warn!("Couldn't confirm WizeDesk startup: {err}");
+    }
+}
+
+fn remove_backup_after_startup(dir: &Path, id: uuid::Uuid, backup: &Path) -> ResultType<()> {
+    let started = startup_marker(dir, id);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !started.is_file() {
+        if Instant::now() >= deadline {
+            bail!(
+                "The new app did not confirm startup. The previous copy is at {}.",
+                backup.display()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    fs::remove_file(backup)?;
+    remove_update_file(&started);
+    remove_update_file(&dir.join("previous.exe"));
+    Ok(())
+}
+
 fn apply(pid: u32) -> ResultType<()> {
     wait_for_exit(pid)?;
     let launcher = portable_launcher()?;
@@ -436,20 +474,18 @@ fn apply(pid: u32) -> ResultType<()> {
     let suffix = uuid::Uuid::new_v4();
     let replacement = launcher.with_extension(format!("{suffix}.new"));
     let backup = launcher.with_extension(format!("{suffix}.previous"));
+    let mut package = File::open(dir.join("package.exe"))?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&replacement)?;
-    let staged = copy_verified(
-        &mut File::open(dir.join("package.exe"))?,
-        &mut file,
-        &manifest,
-        false,
-    );
+    let staged = copy_verified(&mut package, &mut file, &manifest, false)
+        .and_then(|()| Ok(file.sync_all()?));
     drop(file);
+    drop(package);
     let replace_result = staged.and_then(|()| replace_file(&launcher, &replacement, Some(&backup)));
     if let Err(err) = replace_result {
-        let _ = fs::remove_file(&replacement);
+        remove_update_file(&replacement);
         if !launcher.exists() && backup.exists() {
             fs::rename(&backup, &launcher)?;
         }
@@ -458,14 +494,15 @@ fn apply(pid: u32) -> ResultType<()> {
         }
         return Err(err);
     }
-    if let Err(err) = Command::new(&launcher).spawn() {
+    remove_update_file(&dir.join("package.exe"));
+    remove_update_file(&dir.join("manifest.json"));
+    if let Err(err) = Command::new(&launcher)
+        .env(STARTUP_ENV, suffix.to_string())
+        .spawn()
+    {
         replace_file(&launcher, &backup, None)?;
         Command::new(&launcher).spawn()?;
         return Err(err.into());
     }
-    let saved_backup = dir.join("previous.exe");
-    if fs::copy(&backup, &saved_backup).is_ok() {
-        let _ = fs::remove_file(backup);
-    }
-    Ok(())
+    remove_backup_after_startup(&dir, suffix, &backup)
 }

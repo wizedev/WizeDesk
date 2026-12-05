@@ -60,8 +60,10 @@ export default {
         return reply("Release changed", 409);
       }
 
-      const name = version ? "WizeDesk.exe" : "wizedesk-update.json";
-      const entry = data.assets?.find((asset) => asset.name === name);
+      const entry = version
+        ? data.assets?.find((asset) => asset.name === "WizeDesk-v" + version + ".exe")
+          ?? data.assets?.find((asset) => asset.name === "WizeDesk.exe")
+        : data.assets?.find((asset) => asset.name === "wizedesk-update.json");
       if (!entry) return reply("File unavailable", 404);
 
       const asset = await assetResponse(entry.id, env);

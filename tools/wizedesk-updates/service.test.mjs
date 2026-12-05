@@ -32,10 +32,15 @@ test("authorized download streams the asset without forwarding the GitHub creden
         if (url.endsWith("/releases/latest")) {
           return Response.json({
             tag_name: "wizedesk-v0.5.3",
-            assets: [{ id: 1, name: "WizeDesk.exe" }, { id: 2, name: "wizedesk-update.json" }],
+            assets: [
+              { id: 1, name: "WizeDesk-v0.5.3.exe" },
+              { id: 2, name: "wizedesk-update.json" },
+              { id: 3, name: "WizeDesk.exe" },
+            ],
           });
         }
         if (url.endsWith("/2")) return Response.json({ manifest: "test", signature: "test" });
+        assert(url.endsWith("/1"), "select the versioned executable when both names exist");
         return new Response(null, { status: 302, headers: { Location: "https://release-assets.githubusercontent.com/fixture" } });
       case "release-assets.githubusercontent.com":
         assert.equal(options.headers, undefined);

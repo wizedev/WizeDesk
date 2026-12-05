@@ -23,7 +23,6 @@ class _WizeDeskUpdateButtonState extends State<WizeDeskUpdateButton> {
   Timer? _poll;
   String _phase = 'idle';
   int _percent = 0;
-  bool _openingInvite = false;
 
   bool get _busy =>
       _phase == 'checking' || _phase == 'downloading' || _phase == 'applying';
@@ -33,8 +32,16 @@ class _WizeDeskUpdateButtonState extends State<WizeDeskUpdateButton> {
       _phase == 'active-session' ||
       _phase == 'restart-error';
 
-  bool get _needsInvite =>
-      _phase == 'invite' || _phase == 'invalid-invite' || _phase == 'denied';
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        unawaited(
+            bind.mainSetCommon(key: 'wizedesk-update-started', value: ''));
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -42,11 +49,13 @@ class _WizeDeskUpdateButtonState extends State<WizeDeskUpdateButton> {
     super.dispose();
   }
 
-  Future<void> _start(String key, [String value = '']) async {
-    setState(() =>
-        _phase = key == 'wizedesk-restart-update' ? 'applying' : 'checking');
+  Future<void> _start(String key) async {
+    setState(() {
+      _phase = key == 'wizedesk-restart-update' ? 'applying' : 'checking';
+      if (_phase == 'checking') _percent = 0;
+    });
     try {
-      await bind.mainSetCommon(key: key, value: value);
+      await bind.mainSetCommon(key: key, value: '');
       if (!mounted) return;
       _poll?.cancel();
       _poll = Timer.periodic(
@@ -68,36 +77,15 @@ class _WizeDeskUpdateButtonState extends State<WizeDeskUpdateButton> {
         _phase = phase;
         _percent = event['percent'] as int;
       });
-      if (!_busy) {
-        _poll?.cancel();
-        if (_phase == 'invite') unawaited(_showInvite());
-      }
+      if (!_busy) _poll?.cancel();
     } catch (_) {
       _poll?.cancel();
       setState(() => _phase = 'error');
     }
   }
 
-  Future<void> _showInvite() async {
-    if (_openingInvite) return;
-    _openingInvite = true;
-    final invite = await showDialog<String>(
-      context: context,
-      builder: (context) => const _UpdateInviteDialog(),
-    );
-    _openingInvite = false;
-    if (mounted && invite != null && invite.isNotEmpty) {
-      await _start('wizedesk-check-update', invite);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
-    final label = _ready
-        ? _label('Reiniciar e atualizar', 'Restart and update')
-        : _needsInvite
-            ? _label('Inserir convite', 'Enter invite')
-            : translate('Update');
     final message = switch (_phase) {
       'checking' => _label('Verificando atualização…', 'Checking for updates…'),
       'downloading' => _label('Baixando $_percent%', 'Downloading $_percent%'),
@@ -107,9 +95,9 @@ class _WizeDeskUpdateButtonState extends State<WizeDeskUpdateButton> {
         _label('Você já está na versão mais recente.', 'You are up to date.'),
       'active-session' => _label('Encerre as sessões para reiniciar.',
           'Close active sessions before restarting.'),
-      'denied' ||
-      'invalid-invite' =>
-        _label('Convite inválido ou revogado.', 'Invalid or revoked invite.'),
+      'feed-unavailable' => _label(
+          'O GitHub ainda não disponibilizou uma versão pública.',
+          'GitHub has no public release available yet.'),
       'unavailable' => _label('Atualização disponível no WizeDesk portátil.',
           'Updates are available in the portable WizeDesk.'),
       'error' => _label('Falha ao baixar ou verificar a atualização.',
@@ -122,70 +110,31 @@ class _WizeDeskUpdateButtonState extends State<WizeDeskUpdateButton> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         OutlinedButton.icon(
-          icon: Icon(
-              _ready ? Icons.restart_alt : Icons.system_update_alt_outlined,
-              size: 18),
-          label: Text(label),
-          onPressed: _busy
-              ? null
-              : _ready
-                  ? () => _start('wizedesk-restart-update')
-                  : _needsInvite
-                      ? _showInvite
-                      : () => _start('wizedesk-check-update'),
+          icon: const Icon(Icons.system_update_alt_outlined, size: 18),
+          label: Text(translate('Update')),
+          onPressed:
+              _busy || _ready ? null : () => _start('wizedesk-check-update'),
         ),
-        if (_busy)
-          LinearProgressIndicator(
-              value: _phase == 'downloading' ? _percent / 100 : null),
+        if (_busy || _ready)
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 4),
+            child: LinearProgressIndicator(
+              value: _phase == 'checking' ? null : _percent / 100,
+              semanticsLabel: _label(
+                  'Progresso da atualização', 'Update download progress'),
+            ),
+          ),
         if (message != null)
           Text(message, style: Theme.of(context).textTheme.bodySmall),
+        if (_ready)
+          FilledButton.icon(
+            icon: const Icon(Icons.restart_alt, size: 18),
+            label: Text(_label('Reiniciar agora', 'Restart now')),
+            onPressed: () => _start('wizedesk-restart-update'),
+          ),
       ],
     );
   }
-}
-
-class _UpdateInviteDialog extends StatefulWidget {
-  const _UpdateInviteDialog();
-
-  @override
-  State<_UpdateInviteDialog> createState() => _UpdateInviteDialogState();
-}
-
-class _UpdateInviteDialogState extends State<_UpdateInviteDialog> {
-  final _controller = TextEditingController();
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-        title: Text(_label('Convite de atualização', 'Update invite')),
-        content: TextField(
-          controller: _controller,
-          autofocus: true,
-          obscureText: true,
-          enableSuggestions: false,
-          autocorrect: false,
-          decoration: InputDecoration(
-            labelText:
-                _label('Cole seu código de convite', 'Paste your invite code'),
-          ),
-          onSubmitted: (value) => Navigator.of(context).pop(value.trim()),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: Text(translate('Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(_controller.text.trim()),
-            child: Text(translate('Update')),
-          ),
-        ],
-      );
 }
 
 String get wizeDeskAdvancedAccessLabel =>

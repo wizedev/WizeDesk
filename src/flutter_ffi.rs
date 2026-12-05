@@ -2752,8 +2752,9 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
 pub fn main_set_common(_key: String, _value: String) {
     #[cfg(target_os = "windows")]
     match _key.as_str() {
-        "wizedesk-check-update" => return crate::wizedesk_update::download(_value),
+        "wizedesk-check-update" => return crate::wizedesk_update::download(),
         "wizedesk-restart-update" => return crate::wizedesk_update::restart(),
+        "wizedesk-update-started" => return crate::wizedesk_update::acknowledge_startup(),
         _ => {}
     }
     #[cfg(target_os = "windows")]

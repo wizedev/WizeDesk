@@ -944,7 +944,12 @@ def build_flutter_windows(version, features, skip_portable_pack):
     system2(
         f'python3 ./generate.py -f ../../{flutter_build_dir_2} -o . -e ../../{flutter_build_dir_2}/WizeDesk.exe')
     os.chdir('../..')
-    output = Path('target/release/portable/WizeDesk.exe')
+    update_source = Path('src/wizedesk_update.rs').read_text(encoding='utf-8')
+    version_match = re.search(r'^pub const VERSION: &str = "([0-9]+\.[0-9]+\.[0-9]+)";',
+                              update_source, re.MULTILINE)
+    if not version_match:
+        raise RuntimeError('WizeDesk product version is missing')
+    output = Path(f'target/release/portable/WizeDesk-v{version_match.group(1)}.exe')
     output.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2('target/release/rustdesk-portable-packer.exe', output)
     print(f'output location: {output.resolve()}')
