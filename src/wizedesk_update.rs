@@ -26,7 +26,7 @@ use winapi::{
 
 pub const VERSION: &str = "5.0.4";
 const KEY: Option<&str> = option_env!("WIZEDESK_UPDATE_PUBLIC_KEY");
-const GITHUB_LATEST: &str = "https://api.github.com/repos/wizedev/WizeDesk/releases/latest";
+const GITHUB_LATEST: &str = "https://github.com/wizedev/WizeDesk/releases/latest";
 const GITHUB_DOWNLOAD: &str = "https://github.com/wizedev/WizeDesk/releases/download";
 const MANIFEST_NAME: &str = "wizedesk-update.json";
 const STARTUP_ENV: &str = "WIZEDESK_UPDATE_STARTUP";
@@ -139,38 +139,15 @@ fn portable_launcher() -> ResultType<PathBuf> {
     Ok(path)
 }
 
-#[derive(Deserialize)]
-struct GitHubRelease {
-    tag_name: String,
-    assets: Vec<GitHubAsset>,
-}
-
-#[derive(Deserialize)]
-struct GitHubAsset {
-    name: String,
-}
-
-impl GitHubRelease {
-    fn version(&self) -> Option<&str> {
-        let version = self
-            .tag_name
-            .strip_prefix("wizedesk-v")
-            .or_else(|| self.tag_name.strip_prefix('v'))?;
-        version_parts(version).map(|_| version)
+fn github_release_tag(url: &Url) -> Option<(&str, &str)> {
+    if url.scheme() != "https" || url.host_str() != Some("github.com") {
+        return None;
     }
-
-    fn executable(&self, version: &str) -> Option<&str> {
-        let versioned = format!("WizeDesk-v{version}.exe");
-        self.assets
-            .iter()
-            .find(|asset| asset.name == versioned)
-            .or_else(|| {
-                self.assets
-                    .iter()
-                    .find(|asset| asset.name == "WizeDesk.exe")
-            })
-            .map(|asset| asset.name.as_str())
-    }
+    let path = url.path().strip_prefix("/wizedev/WizeDesk/releases/tag/")?;
+    let version = path
+        .strip_prefix("wizedesk-v")
+        .or_else(|| path.strip_prefix('v'))?;
+    version_parts(version).map(|_| (path, version))
 }
 
 fn github_asset_host(url: &Url) -> bool {
@@ -211,33 +188,18 @@ fn download_inner() -> ResultType<&'static str> {
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(15))
         .build()?;
-    let response = client
-        .get(GITHUB_LATEST)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .send()?;
+    let response = client.head(GITHUB_LATEST).send()?;
     if response.status() == StatusCode::NOT_FOUND {
         return Ok("feed-unavailable");
     }
-    let release: GitHubRelease =
-        serde_json::from_slice(&read_bounded(response.error_for_status()?, 1024 * 1024)?)?;
-    let version = release
-        .version()
+    let response = response.error_for_status()?;
+    let (tag, version) = github_release_tag(response.url())
         .ok_or_else(|| hbb_common::anyhow::anyhow!("Invalid WizeDesk release tag"))?;
     if version_parts(version) <= version_parts(VERSION) {
         return Ok("current");
     }
-    let Some(executable) = release.executable(version) else {
-        bail!("GitHub release is missing the Windows portable");
-    };
-    if !release
-        .assets
-        .iter()
-        .any(|asset| asset.name == MANIFEST_NAME)
-    {
-        bail!("GitHub release is missing the signed update manifest");
-    }
 
-    let url = |name| format!("{GITHUB_DOWNLOAD}/{}/{name}", release.tag_name);
+    let url = |name| format!("{GITHUB_DOWNLOAD}/{tag}/{name}");
     let bytes = read_bounded(
         client.get(url(MANIFEST_NAME)).send()?.error_for_status()?,
         16_384,
@@ -249,7 +211,13 @@ fn download_inner() -> ResultType<&'static str> {
 
     let dir = update_dir()?;
     fs::create_dir_all(&dir)?;
-    let mut response = client.get(url(executable)).send()?.error_for_status()?;
+    let name = format!("WizeDesk-v{version}.exe");
+    let response = client.get(url(&name)).send()?;
+    let mut response = if response.status() == StatusCode::NOT_FOUND {
+        client.get(url("WizeDesk.exe")).send()?.error_for_status()?
+    } else {
+        response.error_for_status()?
+    };
     let temporary = dir.join("package.part");
     let mut file = File::create(&temporary)?;
     let result = copy_verified(&mut response, &mut file, &manifest, true)
