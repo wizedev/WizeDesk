@@ -24,7 +24,7 @@ use winapi::{
     },
 };
 
-pub const VERSION: &str = "5.0.4";
+pub const VERSION: &str = "0.5.4";
 const KEY: Option<&str> = option_env!("WIZEDESK_UPDATE_PUBLIC_KEY");
 const GITHUB_LATEST: &str = "https://github.com/wizedev/WizeDesk/releases/latest";
 const GITHUB_DOWNLOAD: &str = "https://github.com/wizedev/WizeDesk/releases/download";

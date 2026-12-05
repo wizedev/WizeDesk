@@ -9,11 +9,13 @@ O WizeDesk é uma versão do RustDesk com ponteiro colaborativo, ajustes de áud
 - Ponteiro colaborativo e controle remoto de mouse e teclado liberado pelo Host por sessão no Windows.
 - Menu de áudio com volume de 0% a 200% e seleção da saída local. O app tenta a saída padrão do Windows se a selecionada falhar.
 
-## Acesso avançado e ponteiro na v5.0.3
+## Acesso avançado e ponteiro na v0.5.3
+
+O executável anterior exibia v5.0.3 por um erro de numeração.
 
 O visitante solicita **Acesso avançado** na barra superior da sessão. O Host pode autorizar no cartão da conexão antes ou depois de liberar o controle comum. Reiniciar o computador, bloquear a entrada do Host e ativar a privacidade exigem as duas autorizações, controle remoto liberado e a permissão individual correspondente. Encerrar a sessão encerra a autorização.
 
-Em **Estilo do ponteiro**, escolha **Clássica**, **Arredondada**, **Mão** ou **Angular**. O mesmo seletor está na tela inicial e ao lado do dedinho na barra da sessão. Em **Cores do degradê**, escolha as duas cores ou restaure o ciano. Use a v5.0.3 nos dois PCs para ver as formas e o degradê no Host Windows.
+Em **Estilo do ponteiro**, escolha **Clássica**, **Arredondada**, **Mão** ou **Angular**. O mesmo seletor está na tela inicial e ao lado do dedinho na barra da sessão. Em **Cores do degradê**, escolha as duas cores ou restaure o ciano. Use a v0.5.3 ou uma versão posterior nos dois PCs para ver as formas e o degradê no Host Windows.
 
 ## Checkout novo
 
@@ -41,13 +43,13 @@ flutter_rust_bridge_codegen --rust-input src/flutter_ffi.rs --dart-output flutte
 python build.py --portable --flutter --hwcodec --vram
 ```
 
-O executável portátil recebe o número da versão no nome, por exemplo `target/release/portable/WizeDesk-v5.0.4.exe`. O bundle intermediário do Flutter fica em `flutter/build/windows/x64/runner/Release`.
+O executável portátil recebe o número da versão no nome, por exemplo `target/release/portable/WizeDesk-v0.5.4.exe`. O bundle intermediário do Flutter fica em `flutter/build/windows/x64/runner/Release`.
 
-## Atualizações públicas a partir da v5.0.4
+## Atualizações públicas a partir da v0.5.4
 
 **Atualizar** consulta a release pública mais recente de `wizedev/WizeDesk` e mostra a barra de progresso abaixo do botão. **Reiniciar agora** aparece após o download e a verificação. O aplicativo aguarda o encerramento das sessões, substitui o executável no mesmo caminho e apaga a cópia anterior quando a nova interface confirma a inicialização.
 
-Quem ainda usa uma versão com convite pode baixar a v5.0.4 manualmente uma vez. A partir da v5.0.4, o GitHub público é o canal padrão, com manifesto Ed25519 e SHA-256.
+Quem usa uma versão com convite ou um executável identificado como v5.0.3 ou v5.0.4 deve baixar a v0.5.4 manualmente uma vez. A partir da v0.5.4, o GitHub público é o canal padrão, com manifesto Ed25519 e SHA-256.
 
 ### Assinatura da versão
 
@@ -57,10 +59,10 @@ Na raiz do checkout, execute uma vez o comando abaixo. Preserve a chave privada 
 node tools/wizedesk-updates/release.mjs init
 $env:WIZEDESK_UPDATE_PUBLIC_KEY = (Get-Content .wizedesk-release/ed25519-public.hex -Raw).Trim()
 python build.py --portable --flutter --hwcodec --vram
-node tools/wizedesk-updates/release.mjs sign 5.0.4 target/release/portable/WizeDesk-v5.0.4.exe
+node tools/wizedesk-updates/release.mjs sign 0.5.4 target/release/portable/WizeDesk-v0.5.4.exe
 ```
 
-Publique `WizeDesk-v5.0.4.exe` e `wizedesk-update.json` como anexos de uma release estável marcada como mais recente no repositório público `wizedev/WizeDesk`. Use a tag `wizedesk-v5.0.4` para a versão `5.0.4`. O manifesto deve corresponder ao executável publicado.
+Publique `WizeDesk-v0.5.4.exe` e `wizedesk-update.json` como anexos de uma release estável marcada como mais recente no repositório público `wizedev/WizeDesk`. Use a tag `wizedesk-v0.5.4` para a versão `0.5.4`. O manifesto deve corresponder ao executável publicado.
 
 ### Compatibilidade com as versões por convite
 
